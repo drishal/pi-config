@@ -88,8 +88,21 @@ async function validateSudo(password: string | undefined): Promise<boolean> {
 	return r.code === 0;
 }
 
+/** Is pi running as `pi --mode rpc` (awui, or any other host that draws extension dialogs itself)? */
+function isRpcMode(): boolean {
+	const args = process.argv;
+	const at = args.indexOf("--mode");
+	return args.includes("--mode=rpc") || (at >= 0 && args[at + 1] === "rpc");
+}
+
 /** Masked password dialog. Returns undefined if the user cancels. */
 async function promptPassword(ctx: any, reason: string): Promise<string | undefined> {
+	// Over RPC `ui.custom` is a no-op that resolves to undefined at once, which read as "cancelled" and the prompt never appeared.
+	// A plain `ui.input` does cross RPC; the host masks a field whose title asks for a password (awui does), so keep that word in it.
+	if (isRpcMode()) {
+		const value = await ctx.ui.input(`sudo password required\n\n${reason}\n\nSent only to sudo via stdin.`, "password");
+		return value || undefined;
+	}
 	return ctx.ui.custom((tui: any, _theme: any, _kb: any, done: (value: string | undefined) => void) => {
 		const component: any = new ExtensionInputComponent(
 			`sudo password required\n\n${reason}\n\nPassword is masked and sent only to sudo via stdin.`,
