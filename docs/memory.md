@@ -38,9 +38,10 @@ or `Next:`.
 
 **Scope.** `user/` chapters apply everywhere. A project's id comes from its
 git remote (`git@github.com:you/app.git` → `github-com-you-app`), so every
-checkout of a repo shares its notes and other projects' notes never appear.
-Without a remote it is the repo root's name; outside git, the directory name
-plus a short hash.
+checkout of a repo shares its notes. Other projects' notes appear only with
+`memory` action `search` and `allProjects: true`. Without a remote the id is
+the repo root's name; outside git, all directories belong to the `machine`
+bucket. Temporary directories have no project scope.
 
 ## Tiers
 
@@ -128,10 +129,11 @@ embed at ~25 a second, once.
 
 | Action | Parameters | Does |
 |---|---|---|
-| `search` | `query`, `budget` (tokens, default 800) | budgeted fact search; exact keyword matches survive the similarity floor |
+| `search` | `query`, `budget` (tokens, default 800), `allProjects` | budgeted fact search in this project, or everywhere with `allProjects: true`; exact keyword matches survive the similarity floor |
 | `read` | `path` (`user/preferences.md`, `projects/<id>/journal.md`, or `INDEX`) | a whole chapter in scope |
 | `write` | `scope` (`user`/`project`), `chapter`, `section`, `text` | add one fact (all guards apply) |
 | `update` / `delete` | `old` (the note's text), `text` | change or remove a note |
+| `move` | `path` (a project chapter), `to` (target project id) | move the chapter, then regenerate the index and embeddings |
 | `history` | `query`, `k` (default 4) | keyword search over past pi sessions of this project, verbatim |
 
 ## Commands
@@ -170,8 +172,8 @@ shows it). Three keys cover the models:
   keyword search only.
 
 Providers resolve from pi's own files, so nothing is repeated: the base URL
-from `models.json` (for the `litellm` provider that `litellm-auto.ts`
-registers, `LITELLM_BASE_URL` or `~/.pi/secrets/litellm.url`), the key from
+comes from `models.json`, `LITELLM_BASE_URL`, the URL beside the key in
+`auth.json` (when saved by `/login` → LiteLLM), or `~/.pi/secrets/litellm.url`;
 `auth.json`, else the provider's `apiKey` in `models.json` (`!command`,
 `$VAR` and literal forms, as pi resolves them). A problem in the file (an
 unknown provider, a malformed `"provider/model"`) falls back to the default
