@@ -12,7 +12,8 @@
     "npm:pi-mono-review",
     "npm:pi-simplify",
     "npm:pi-web-access",
-    "npm:pi-subagents-lite"
+    "npm:pi-subagents-lite",
+    "npm:pi-goal"
   ],
   "skills": [
     "-~/.agents/skills/agent-browser",
