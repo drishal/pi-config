@@ -58,6 +58,7 @@ interface ModelInfoEntry {
 	litellm_params?: { model?: string };
 	model_info?: {
 		max_model_len?: number | null;
+		max_input_tokens?: number | null;
 		supports_vision?: boolean | null;
 		mode?: string | null;
 	} | null;
@@ -160,7 +161,7 @@ function excludePatterns(): RegExp[] {
 }
 
 function toModelConfig(entry: ModelInfoEntry, provider: string, baseUrl: string): DiscoveredModel {
-	const length = entry.model_info?.max_model_len;
+	const length = entry.model_info?.max_model_len ?? entry.model_info?.max_input_tokens;
 	const contextWindow = typeof length === "number" && length > 0 ? length : FALLBACK_CONTEXT_WINDOW;
 	return {
 		id: entry.model_name,
