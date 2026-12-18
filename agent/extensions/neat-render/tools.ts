@@ -286,6 +286,50 @@ function codemodeOutput(c: Ctx): string {
 	return c.text.replace(SCRIPT_REPORT, "").replace(/\n+$/, "");
 }
 
+/** One inner call, summarized by the same registry as a top-level row. Pi 1.10
+ *  records its args as a JSON string; a stored result may carry `arguments`. */
+type InnerCall = { summary: Summary; failed: boolean };
+function innerCalls(c: Ctx): InnerCall[] {
+	return codemodeCalls(c).flatMap((raw) => {
+		if (!raw || typeof raw !== "object") return [];
+		const call = raw as Record<string, unknown>;
+		let args: Record<string, unknown> = {};
+		if (call.arguments && typeof call.arguments === "object") args = call.arguments as Record<string, unknown>;
+		else if (typeof call.args === "string") {
+			try {
+				const parsed = JSON.parse(call.args);
+				if (parsed && typeof parsed === "object") args = parsed as Record<string, unknown>;
+			} catch {}
+		}
+		const failed = call.status === "error" || call.status === "failed";
+		return [{ summary: summarizeUncached({ toolName: str(call.name) ?? "tool", args }), failed }];
+	});
+}
+
+/** "Read flake.nix" for one call; "Find flake.nix, Read flake.nix" for a few;
+ *  "Read ×4, Bash ×2" once the names would outgrow the row. */
+function callsSentence(calls: InnerCall[]): string {
+	const one = (s: Summary) => (s.subject ? `${s.verb} ${s.subject.split("\n")[0]}` : s.verb);
+	if (calls.length <= 3) return calls.map((k) => one(k.summary)).join(", ");
+	const counts = new Map<string, number>();
+	for (const k of calls) counts.set(k.summary.verb, (counts.get(k.summary.verb) ?? 0) + 1);
+	return [...counts].map(([verb, n]) => (n > 1 ? `${verb} ×${n}` : verb)).join(", ");
+}
+
+/** What a script is for before its calls are known: a leading `// comment`,
+ *  else its first line that says something (not a bare `{` or `(async () => {`). */
+function scriptPurpose(code: string): { text: string; code: boolean } | undefined {
+	const wrapper = (l: string) => /^[\s{}()[\];,]*$/.test(l) || /^\(?\s*async\s*\(\s*\)\s*=>\s*\{?$/.test(l);
+	const rows = code.split("\n").map((l) => l.trim()).filter((l) => l && !wrapper(l));
+	const comment = rows[0]?.match(/^\/\/+\s*(.*)$/)?.[1];
+	if (comment && /[a-z]{3}/i.test(comment)) return { text: comment, code: false };
+	const line = rows.find((l) => !/^(\/\/|\/\*|\*)/.test(l));
+	return line ? { text: line, code: true } : undefined;
+}
+
+/** Inner calls listed under the row before the rest is counted. */
+const SCRIPT_CALL_ROWS = 6;
+
 
 const REGISTRY: Record<string, Spec> = {
 	...SEARCH,
@@ -415,21 +459,38 @@ const REGISTRY: Record<string, Spec> = {
 
 codemode: {
 	category: "run",
-	// The model writes JavaScript that calls other tools. The verb matches
-	// what the fallback used to produce, so only the colour is new.
+	// The model writes JavaScript that calls other tools. Once the script has
+	// reported its calls, the row says what it ran, like a command row; until
+	// then it shows the script's purpose or first real line as code.
 	verb: "Codemode",
-	lang: "javascript",
+	lang: (c) => (innerCalls(c).length > 0 || scriptPurpose(str(c.args.code) ?? "")?.code === false ? undefined : "javascript"),
 	subject: (c) => {
-		const rows = (str(c.args.code) ?? "").split("\n").filter((l) => l.trim());
-		return rows.length > 1 ? `${rows[0]} …` : rows[0];
+		const calls = innerCalls(c);
+		if (calls.length > 0) return callsSentence(calls);
+		return scriptPurpose(str(c.args.code) ?? "")?.text;
 	},
 	facts: (c) => {
 		const facts = failedFact(c);
-		const calls = codemodeCalls(c);
+		const calls = innerCalls(c);
 		if (calls.length > 0) facts.push(plural(calls.length, "call"));
+		const failed = calls.filter((k) => k.failed).length;
+		if (failed > 0 && facts[0] !== "failed") facts.push(`${failed} failed`);
 		const lines = countLines(codemodeOutput(c));
 		if (lines > 0) facts.push(`${lines}`);
 		return facts;
+	},
+	// Each inner call as its own line when the sentence had to count them, or
+	// when one failed and the line says which.
+	body: (c) => {
+		const calls = innerCalls(c);
+		if (calls.length < 2 || (calls.length <= 3 && !calls.some((k) => k.failed))) return undefined;
+		const rows = calls.slice(0, SCRIPT_CALL_ROWS).map((k) => {
+			const s = k.summary;
+			const text = s.subject ? `${s.verb} ${s.subject.split("\n")[0]}` : s.verb;
+			return `${k.failed ? "✗" : "·"} ${text}`;
+		});
+		if (calls.length > SCRIPT_CALL_ROWS) rows.push(`… ${calls.length - SCRIPT_CALL_ROWS} more`);
+		return rows;
 	},
 },
 
