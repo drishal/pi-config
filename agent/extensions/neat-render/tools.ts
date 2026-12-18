@@ -294,10 +294,11 @@ function innerCalls(c: Ctx): InnerCall[] {
 		if (!raw || typeof raw !== "object") return [];
 		const call = raw as Record<string, unknown>;
 		let args: Record<string, unknown> = {};
-		if (call.arguments && typeof call.arguments === "object") args = call.arguments as Record<string, unknown>;
-		else if (typeof call.args === "string") {
+		const given = call.arguments ?? call.args;
+		if (given && typeof given === "object") args = given as Record<string, unknown>;
+		else if (typeof given === "string") {
 			try {
-				const parsed = JSON.parse(call.args);
+				const parsed = JSON.parse(given);
 				if (parsed && typeof parsed === "object") args = parsed as Record<string, unknown>;
 			} catch {}
 		}
@@ -306,14 +307,29 @@ function innerCalls(c: Ctx): InnerCall[] {
 	});
 }
 
-/** "Read flake.nix" for one call; "Find flake.nix, Read flake.nix" for a few;
- *  "Read ×4, Bash ×2" once the names would outgrow the row. */
+/** One inner call as a row's words: its verb and the first line of its subject. */
+function callText(s: Summary): string {
+	const subject = s.subject?.split("\n").find((l) => l.trim())?.trim();
+	return subject && subject !== "$" ? `${s.verb} ${subject}` : s.verb;
+}
+
+/** Each family's past-tense verb and noun, as the awui web UI counts a script's calls. */
+const CALL_WORDS: Record<Category, [string, string]> = {
+	read: ["read", "file"],
+	search: ["searched for", "pattern"],
+	run: ["ran", "command"],
+	edit: ["edited", "file"],
+	fetch: ["fetched", "page"],
+	other: ["called", "tool"],
+};
+
+/** "Read setup.sh" for one call; "Read 1 file, searched for 1 pattern, ran 1 command" for several. */
 function callsSentence(calls: InnerCall[]): string {
-	const one = (s: Summary) => (s.subject ? `${s.verb} ${s.subject.split("\n")[0]}` : s.verb);
-	if (calls.length <= 3) return calls.map((k) => one(k.summary)).join(", ");
-	const counts = new Map<string, number>();
-	for (const k of calls) counts.set(k.summary.verb, (counts.get(k.summary.verb) ?? 0) + 1);
-	return [...counts].map(([verb, n]) => (n > 1 ? `${verb} ×${n}` : verb)).join(", ");
+	if (calls.length === 1) return callText((calls[0] as InnerCall).summary);
+	const counts = new Map<Category, number>();
+	for (const k of calls) counts.set(k.summary.category, (counts.get(k.summary.category) ?? 0) + 1);
+	const text = [...counts].map(([cat, n]) => `${CALL_WORDS[cat][0]} ${plural(n, CALL_WORDS[cat][1])}`).join(", ");
+	return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** What a script is for before its calls are known: a leading `// comment`,
@@ -479,16 +495,11 @@ codemode: {
 		if (lines > 0) facts.push(`${lines}`);
 		return facts;
 	},
-	// Each inner call as its own line when the sentence had to count them, or
-	// when one failed and the line says which.
+	// The header only counts, so each inner call gets its own line under it.
 	body: (c) => {
 		const calls = innerCalls(c);
-		if (calls.length < 2 || (calls.length <= 3 && !calls.some((k) => k.failed))) return undefined;
-		const rows = calls.slice(0, SCRIPT_CALL_ROWS).map((k) => {
-			const s = k.summary;
-			const text = s.subject ? `${s.verb} ${s.subject.split("\n")[0]}` : s.verb;
-			return `${k.failed ? "✗" : "·"} ${text}`;
-		});
+		if (calls.length < 2) return undefined;
+		const rows = calls.slice(0, SCRIPT_CALL_ROWS).map((k) => `${k.failed ? "✗" : "·"} ${callText(k.summary)}`);
 		if (calls.length > SCRIPT_CALL_ROWS) rows.push(`… ${calls.length - SCRIPT_CALL_ROWS} more`);
 		return rows;
 	},

@@ -249,6 +249,11 @@ function rowLinesUncached(row: ToolRow, theme: ThemeLike, width: number, opts: R
 	// Diff rows sit under the stat line, indented past the `└ ` and coloured
 	// by their marker so an edit reads as a diff rather than a paragraph.
 	for (const line of extra ?? []) {
+		// A script's failed inner call (tools.ts codemode) reads as a failure, not a diff line.
+		if (line.startsWith("✗")) {
+			noteLine.push(fit(`  ${failText(theme, line)}`, width));
+			continue;
+		}
 		const slot = line.startsWith("+") ? "diffAdded" : line.startsWith("-") ? "diffRemoved" : "diffContext";
 		noteLine.push(fit(`  ${paintRole(theme, slot, line)}`, width));
 	}
