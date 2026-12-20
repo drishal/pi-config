@@ -105,10 +105,16 @@ describe("hardFilter", () => {
 		assert.ok(skipped.some((s) => /glm-5.3 \(no vision\)/.test(s) || /opencode-go\/glm-5.3 \(no vision\)/.test(s)));
 	});
 
-	it("prefers 1M-class models when the transcript is huge, but fails open if none remain", () => {
+	it("prefers 1M-class models while rejecting models that cannot fit", () => {
 		const { candidates } = hardFilter(policy, input({ contextChars: 250_000 }), mechanics);
 		assert.ok(candidates.includes("opencode-go/glm-5.3-flash"));
 		assert.ok(!candidates.includes("command-code/recursive/flint-v1.0:free"));
+	});
+
+	it("reports why a small context model cannot fit with output reserve", () => {
+		const { candidates, skipped } = hardFilter(policy, input({ contextChars: 250_000 }), mechanics);
+		assert.ok(candidates.includes("opencode-go/glm-5.3-flash"));
+		assert.ok(skipped.some((s) => /flint.*context window/.test(s)));
 	});
 
 	it("drops models that are not in the catalog", () => {
@@ -120,6 +126,12 @@ describe("hardFilter", () => {
 		assert.deepEqual(candidates, ["opencode-go/glm-5.3-flash"]);
 	});
 });
+
+	it("returns context-overflow diagnostics instead of over-capacity candidates", () => {
+		const { candidates, skipped } = hardFilter(policy, input({ contextChars: 250_000 }), mechanics);
+		assert.ok(!candidates.includes("command-code/recursive/flint-v1.0:free"));
+		assert.ok(skipped.some((s) => /flint.*context window/.test(s)));
+	});
 
 describe("explicitModel", () => {
 	it("resolves 'use flint' and an exact provider/id", () => {

@@ -11,7 +11,7 @@ import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { activatePolicy, assertPersonalPath, loadPolicy, PERSONAL_ROUTER_FILES } from "./load.ts";
 import { DEFAULT_MECHANICS, parseRouterMd, type RouterPolicy } from "./parse.ts";
-import { applyDecider, failOpen, NoEligibleModelError, preRoute, type RouteInput } from "./policy.ts";
+import { applyDecider, failOpen, hardFilter, NoEligibleModelError, preRoute, type RouteInput } from "./policy.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -134,6 +134,20 @@ describe("finding 2: cached policy is revalidated against the current decider wi
 			const small = loadPolicy(1000);
 			assert.equal(small.policy, undefined, small.policySource);
 		});
+	});
+});
+
+describe("request context fit", () => {
+	it("rejects the small-window model after output reserve", () => {
+		assert.throws(
+			() => preRoute(policy, DEFAULT_MECHANICS, input({ available: new Set([FLINT]), contextChars: 900_000 * 3.25 })),
+			(err: unknown) => {
+				assert.ok(err instanceof NoEligibleModelError);
+				assert.equal(err.retryable, false);
+				assert.match(err.message, /context window/);
+				return true;
+			},
+		);
 	});
 });
 
@@ -333,3 +347,16 @@ describe("finding 1 + 5: /build-router switches with pi.setModel; optional reque
 		assert.equal(both.aborted, true);
 	});
 });
+
+for (const [tokens, retryable] of [[300_000, true], [1_100_000, false]] as const) {
+	it(`retry after 429 with ${tokens} tokens depends on whether the failed model fits`, () => {
+		assert.throws(() => preRoute(policy, DEFAULT_MECHANICS, input({
+			reason: "retry", failedId: FLASH, failedError: "429 Too Many Requests",
+			available: new Set([FLINT, FLASH]), contextChars: tokens * 3.25,
+		})), (err: unknown) => {
+			assert.ok(err instanceof NoEligibleModelError);
+			assert.equal(err.retryable, retryable);
+			return true;
+		});
+	});
+}

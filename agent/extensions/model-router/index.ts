@@ -123,25 +123,29 @@ function lastUserText(messages: readonly Message[]): string {
 	return content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 }
 
-function lastUserHasImages(messages: readonly Message[]): boolean {
-	for (const message of [...messages].reverse()) {
-		if (message.role !== "user") continue;
-		const content = message.content;
-		if (typeof content === "string") return false;
-		return content.some((block) => block.type === "image");
+export function hasConversationImages(messages: readonly Message[]): boolean {
+	for (const message of messages) {
+		if (message.role !== "user" && message.role !== "toolResult" || typeof message.content === "string") continue;
+		if (message.content.some((block) => block.type === "image")) return true;
 	}
 	return false;
 }
 
-function contextChars(messages: readonly Message[]): number {
+export function contextChars(messages: readonly Message[]): number {
 	let n = 0;
 	for (const message of messages) {
 		const content = (message as { content?: unknown }).content;
 		if (typeof content === "string") n += content.length;
 		else if (Array.isArray(content)) {
 			for (const block of content) {
-				if (block && typeof block === "object" && "text" in block && typeof block.text === "string") {
+				if (!block || typeof block !== "object") { n += 32; continue; }
+				if ("text" in block && typeof block.text === "string") {
 					n += block.text.length;
+				} else if (block.type === "image") {
+					// Image tokenization varies. Reserve without duplicating base64 data.
+					n += 4000 + JSON.stringify({ mimeType: block.mimeType }).length;
+				} else {
+					n += JSON.stringify(block).length;
 				}
 			}
 		}
@@ -617,7 +621,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		const { available, modelMeta } = catalog(ctx);
 		const prompt = lastUserText(request.messages);
-		const hasImages = lastUserHasImages(request.messages);
+		const hasImages = hasConversationImages(request.messages);
 		const pin = pins.get(sessionKey(ctx)) ?? request.state?.pin;
 
 		const routeInput: RouteInput = {

@@ -66,7 +66,7 @@ interface ModelInfoEntry {
 
 const NON_CHAT_PATTERNS = [/embed/i, /rerank/i, /\bbge\b/i, /retriev/i, /sentence/i];
 const THINKING_LEVEL_MAP = {
-	off: "off", minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max",
+	off: "none", minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max",
 } as const;
 
 function agentDir(): string {

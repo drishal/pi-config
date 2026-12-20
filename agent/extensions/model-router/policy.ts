@@ -200,6 +200,12 @@ export function hardFilter(
 			skipped.push(`${model.id} (trains-on-data / contributor)`);
 			continue;
 		}
+		const window = input.modelMeta[model.id]?.contextWindow || model.contextWindow || 0;
+		const requiredTokens = Math.ceil(input.contextChars / mechanics.charsPerToken) + mechanics.headroomTokens;
+		if (requiredTokens > window) {
+			skipped.push(`${model.id} (request exceeds context window after output reserve)`);
+			continue;
+		}
 		if (checkCatalog && !input.available.has(model.id)) {
 			skipped.push(`${model.id} (not in catalog / no credentials)`);
 			continue;
@@ -353,7 +359,7 @@ export function preRoute(policy: RouterPolicy, mechanics: MechanicsConfig, input
 				walkOrder(policy, longer.candidates, input.failedId) ??
 				walkOrder(policy, candidates, input.failedId) ??
 				eligibleFallback(policy, candidates, input.failedId);
-			if (!model) throw retryExhausted(input, [...skipped, ...longer.skipped]);
+			if (!model) throw retryExhausted(input, candidates, [...skipped, ...longer.skipped]);
 			return {
 				final: finish(model, "retry", reasons, [...skipped, ...longer.skipped], longer.candidates),
 				candidates: longer.candidates,
@@ -362,7 +368,7 @@ export function preRoute(policy: RouterPolicy, mechanics: MechanicsConfig, input
 			};
 		}
 		const model = walkOrder(policy, candidates, input.failedId) ?? eligibleFallback(policy, candidates, input.failedId);
-		if (!model) throw retryExhausted(input, skipped);
+		if (!model) throw retryExhausted(input, candidates, skipped);
 		return {
 			final: finish(model, "retry", reasons, skipped, candidates),
 			candidates,
@@ -387,9 +393,10 @@ export function preRoute(policy: RouterPolicy, mechanics: MechanicsConfig, input
 	return { candidates, reasons, skipped };
 }
 
-function retryExhausted(input: RouteInput, skipped: readonly string[]): NoEligibleModelError {
+function retryExhausted(input: RouteInput, candidates: readonly string[], skipped: readonly string[]): NoEligibleModelError {
 	const err = input.failedError?.trim();
-	const retryable = isRetryableError(err);
+	// A provider failure may clear. A request that fits no declared model cannot.
+	const retryable = candidates.length > 0 && isRetryableError(err);
 	const detail = skipped.length ? ` — skipped: ${skipped.slice(0, 8).join("; ")}` : "";
 	return new NoEligibleModelError(
 		`model-router: retry has no eligible model other than ${input.failedId}, which just failed${err ? `: ${err.slice(0, 200)}` : ""}${detail}`,

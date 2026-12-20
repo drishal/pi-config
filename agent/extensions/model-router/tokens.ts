@@ -10,7 +10,7 @@
  */
 export const JEV_CONTEXT_TOKENS = 32_768;
 export const DEFAULT_CHARS_PER_TOKEN = 3.25;
-export const DEFAULT_HEADROOM_TOKENS = 256;
+export const DEFAULT_HEADROOM_TOKENS = 16384;
 
 export function estimateTokens(text: string, charsPerToken = DEFAULT_CHARS_PER_TOKEN): number {
 	if (!text) return 0;

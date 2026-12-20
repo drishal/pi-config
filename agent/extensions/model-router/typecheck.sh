@@ -12,10 +12,16 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [[ -z "${PI_NODE_MODULES:-}" ]]; then
-	pi_bin="$(command -v pi || true)"
-	[[ -n "$pi_bin" ]] || { echo "pi is not on PATH; set PI_NODE_MODULES" >&2; exit 2; }
-	pkg="$(cd "$(dirname "$(readlink -f "$pi_bin")")/../.." && pwd)" # .../@earendil-works/pi-coding-agent
-	PI_NODE_MODULES="$(cd "$pkg/../.." && pwd)"
+	managed="${PI_MANAGED_INSTALL_ROOT:-${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/install}"
+	if [[ -f "$managed/current-version" ]]; then
+		version="$(<"$managed/current-version")"
+		PI_NODE_MODULES="$managed/releases/$version/node_modules"
+	else
+		pi_bin="$(command -v pi || true)"
+		[[ -n "$pi_bin" ]] || { echo "pi is not on PATH; set PI_NODE_MODULES" >&2; exit 2; }
+		pkg="$(cd "$(dirname "$(readlink -f "$pi_bin")")/../.." && pwd)" # .../@earendil-works/pi-coding-agent
+		PI_NODE_MODULES="$(cd "$pkg/../.." && pwd)"
+	fi
 fi
 [[ -f "$PI_NODE_MODULES/@earendil-works/pi-coding-agent/dist/index.d.ts" ]] ||
 	{ echo "no pi-coding-agent declarations under $PI_NODE_MODULES" >&2; exit 2; }
