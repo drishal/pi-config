@@ -19,9 +19,10 @@ Packages are listed in [SETUP.md](../../SETUP.md) step 6.
 | [`sudo-session.ts`](#sudo-sessionts) | `/sudo` for the bash tool |
 | [`tmux-stream.ts`](#tmux-streamts) | live view of `pi -p` runs in tmux |
 | [`read-guard/`](#read-guard) | trims a `read` only when it would overflow the context |
-| [`compaction-continue/`](#compaction-continue) | nudges pi when a turn stalls |
+| [`compaction-continue/`](#compaction-continue) | opt-in watchdog for unstable endpoints |
+| `t3-goal-activity/` | read-only T3 delegate status for `pi-better-goal` (local, not shared) |
+| [`sudo-session/`](#sudo-sessionts) | sudo wrapper tests |
 | [`strip-append-system.ts`](#strip-append-systemts) | keeps package-written guides out of the system prompt |
-| [`prompt-diet/`](#prompt-diet) | crisper wording for package tool prompts, pinned by hash |
 | [`base16-theme.ts`](#base16-themets) | base16/base24 YAML schemes as pi themes |
 | [`herdr-agent-state.ts`](#herdr-agent-statets) | agent state for the herdr desktop integration |
 | [`rewind-to.ts`](#rewind-tots) | `/rewind-to [n]`: back to just before an earlier prompt, in place |
@@ -155,7 +156,11 @@ efficiency check for SKILL.md size and structure.
 `/sudo` asks for the password once and wraps only the `bash` tool (read, write
 and edit are untouched), keeping sudo valid with a periodic `sudo -v` until
 `/sudo-off` or the session ends. Tools `request_sudo` / `revoke_sudo`; the
-password stays in memory and is wiped on revoke or shutdown.
+password stays in memory and is wiped on revoke or shutdown. Commands use the
+cached sudo timestamp with closed stdin. A one-shot grant exists independently
+of the optional saved password, so cached credentials work too. It is consumed
+before execution, and its cached timestamp is invalidated afterward. An unused
+grant expires when the agent finishes the prompt, on revocation, or at shutdown.
 
 ## tmux-stream.ts
 
@@ -174,11 +179,27 @@ first 30 lines plus a directive to use grep or a narrower range. Replaced
 
 ## compaction-continue/
 
-`@badliveware/pi-compaction-continue`, vendored (upstream unmaintained since
-2026-05). When pi goes idle after a compaction, or a turn ends saying it will
-continue, it sends a watchdog nudge; the agent answers through
-`watchdog_answer` instead of prose. The compaction half was fixed upstream in pi
-0.84.4; the stalled-turn half is still useful.
+`@badliveware/pi-compaction-continue` is vendored because upstream is unmaintained.
+Automatic watchdog turns **default off**. Set `"watchdog": true` in
+`agent/settings.json` to enable them. Shared settings default to `false` for T3,
+where its orchestrator and `pi-better-goal` own continuation. Enable it only where
+unstable endpoints need this recovery.
+
+Use `/watchdog on|off` or `/compaction-continue on|off`
+to change the persisted preference. Disabling also clears pending nudges.
+Run `/reload` after a preference change to apply startup behavior.
+`compaction_continue_state` reads tracking events; its separate tracking file
+does not control automatic recovery turns.
+
+Generic prose-driven stall recovery is independent. Set `PI_CONTINUE_ASSISTANT_STALL=1` to opt in.
+Pi 0.84.4 fixed the original compaction bug; generic repetition can need a bounded watchdog
+on unstable endpoints.
+
+`t3-goal-activity/` is machine-local because it implements a private integration
+contract. It observes only T3 delegate IDs and status metadata. It does not start
+or control a worker or a model turn. Its polling deadlines and notifications
+follow `pi-better-goal` activity v1. Automatic goal continuation stays off until
+the owner enables it explicitly.
 
 ## strip-append-system.ts
 
@@ -189,22 +210,6 @@ background-tasks guide is ~860 tokens that mostly repeat its tool
 descriptions, and every `pi update` writes it back. This removes those marked
 blocks from the prompt on each agent start. Your own text in the file is kept,
 and the prompt is identical on every turn, so caching is unaffected.
-
-## prompt-diet/
-
-Packages describe their tools at length: tool and parameter descriptions plus
-their `<rules>` bullets were ~10k tokens of every request, much of it repeated.
-Editing the packages does not survive `pi update`, so this swaps in shorter
-text at runtime from `rewrites.json`: rule bullets, `<tools>` one-liners and
-skill descriptions on agent start, tool and parameter `description` strings in
-the provider request. Schema structure is never changed. Session start went
-from 19.3k to 16.1k tokens; a hashline edit test behaved the same with it off.
-
-Each rewrite is pinned to a hash of the text it replaces. When a package update
-changes that text, the original is used and pi warns once per session. To
-refresh, run `PI_DIET=dump pi -p ok`, read the new original and hash from
-`~/.pi/agent/prompt-diet.dump.json` (untracked), and update the entry.
-`PI_DIET=off` turns it off.
 
 ## base16-theme.ts
 

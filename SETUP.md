@@ -176,21 +176,24 @@ The shared file, as a starting point:
 {
   "theme": "gruvbox-material",
   "packages": [
-    "npm:@gamaraan/todos-tool",
+    "npm:@capdiem/pi-ask-user",
+    "npm:@ssk_dev/rpiv-todo-lean",
+    "npm:@narumitw/pi-btw",
     "npm:@narumitw/pi-plan-mode",
     "npm:@vanillagreen/pi-background-tasks",
+    "npm:pi-context-view",
     "npm:pi-hashline-edit-pro",
-    "npm:pi-lens",
-    "npm:pi-mono-ask-user-question",
-    "npm:pi-mono-auto-fix",
-    "npm:pi-mono-btw",
-    "npm:pi-mono-context",
+    "npm:pi-diet-lsp",
     "npm:pi-mono-review",
     "npm:pi-simplify",
     "npm:pi-web-access",
-    "npm:pi-x-search"
+    "npm:pi-subagents-lite",
+    "npm:pi-better-goal"
   ],
-  "defaultTools": ["read", "bash", "edit", "write", "find"],
+  "defaultTools": ["+find", "+codemode", "-copy", "-move", "+replace",
+    "+replace_match", "+insert", "+undo_last_change", "+grep",
+    "+lsp_definition", "+lsp_references", "+lsp_hover", "+lsp_symbols",
+    "+lsp_diagnostics"],
   "compaction": {
     "enabled": true,
     "reserveTokens": 45000,
@@ -202,10 +205,12 @@ The shared file, as a starting point:
 
 - `packages` is the list of extensions pi auto-installs into `~/.pi/agent/npm/`
   on startup (and via `pi install <pkg>`). See step 6.
-- `defaultTools` adds pi's built-in `find` (fd, respects `.gitignore`) to the
-  default four. With it, search needs no package: `find` for file names and
-  pi-hashline-edit-pro's anchored `grep` (ripgrep) for contents. hashline still
-  replaces `read` and the edit tools, and sudo-session wraps `bash`.
+- `defaultTools` explicitly enables the intended tools. Copy and move are off.
+  `find` handles file names and while hashline supplies anchored reads and
+  edits. Pi's activation rules add some extension tools at registration, so
+  declare `defaultActive: false` or use a `-tool` modifier for optional tools.
+  A `read` returns anchors. Use anchored `remove_from`/`remove_to` edits and
+  `grep` for positions. `sudo-session` wraps `bash`.
 
 > **`packages` is the only thing that loads an npm extension.** pi's
 > `resolve()` iterates this array and nothing else — it never scans
@@ -378,14 +383,14 @@ installs missing entries into `~/.pi/agent/npm/` and updates
 `~/.pi/agent/npm/package.json`. To install/update explicitly:
 
 ```bash
-pi install npm:pi-lens            # one package
+pi install npm:pi-diet-lsp        # one package
 pi update --extensions             # update all installed extensions
 ```
 
 What they are:
 
-- `@gamaraan/todos-tool` — phased todo tool with reminders and a HUD
-  (an Oh-My-Pi-style `todo`; pi ships no todo tool of its own).
+- `@capdiem/pi-ask-user` — structured questions instead of guessing.
+- `@ssk_dev/rpiv-todo-lean` — compact phased todo tool with reminders and a HUD.
 - `@narumitw/pi-plan-mode` — Codex-like read-only `/plan` collaboration mode.
 - `@vanillagreen/pi-background-tasks` — background shell tasks (`bg_task`,
   `bg_status`): persistent logs, wake-ups on exit or on matching output, no
@@ -396,17 +401,16 @@ What they are:
   gets a stable 4-char anchor; stale or ambiguous anchors are rejected rather
   than fuzzy-matched. `AGENTS.md` tells the model to prefer these over
   `cat`/`head`/`sed`.
-- `pi-lens` — real-time code feedback: LSP, linters, formatters,
-  type-checking, structural analysis. Also ships four `pi-lens-*` skills.
-  This is the closest thing here to an IDE wired into the agent.
-- `pi-mono-ask-user-question` — structured multiple-choice questions instead
-  of the model guessing.
-- `pi-mono-auto-fix` — runs language-appropriate fixers (eslint, black,
-  prettier, …) over files touched during a turn.
-- `pi-mono-btw` — `/btw` answers a side question while the main agent keeps
+- `pi-diet-lsp` — on-demand LSP definitions, references, symbols, hover and
+  diagnostics, without automatic diagnostics or context injection. The older
+  `pi-lens` package is retired.
+- `@narumitw/pi-btw` — `/btw` answers a side question while the main agent keeps
   running, without polluting the main thread.
-- `pi-mono-context` — prints current context-window usage *without* adding
-  that report to future context.
+- `pi-context-view` — inspect current context use.
+- `pi-subagents-lite` — independent child sessions with explicit model and tool
+  policies when needed.
+- `pi-better-goal` — goal tracking and opt-in continuation after background
+  drains. Automatic continuation stays off unless explicitly enabled.
 - `pi-mono-review` — reviews GitHub PRs and GitLab MRs.
 - `pi-web-access` — `web_search` / `fetch_content`. SearXNG first when configured
   (see Prerequisites), then public providers. GitHub URLs are cloned locally
@@ -414,9 +418,8 @@ What they are:
 - `pi-simplify` — reviews the **local** working diff for clarity and
   maintainability. Complements `pi-mono-review` rather than overlapping it
   (remote PR vs local diff).
-- `pi-x-search` — searches X with verbatim post quotes and resolved URLs.
-  Needs xAI auth (`/login` → xAI, or `XAI_API_KEY`). Note it **searches**;
-  it cannot fetch a specific X URL — use obscura for that.
+- X search was removed. Use an appropriate search or browser workflow for a
+  specific post; do not install an extension that requires unused credentials.
 ### 6b. Footer (`extensions/statusline.ts`)
 
 The footer is this repo's own two-line status line, not a package:
@@ -538,9 +541,8 @@ Nothing below is installed by `setup.sh`; pick what fits your work.
   them (dotfiles: a `python3.withPackages` entry in home-manager — the one
   `python3` on PATH, so pi's `eval` tool gets them too) and replace the skill's
   `pip install` line with a pointer to that.
-- **`pi-lens-*`** (`ast-grep`, `lsp-navigation`, `write-ast-grep-rule`,
-  `write-tree-sitter-rule`) → no manual copy; shipped by the `pi-lens` npm
-  extension (step 6).
+- **`pi-diet-lsp`** → installed by the package in step 6. It supplies on-demand
+  LSP tools without shipping skill metadata. Keep it if your models use it.
 - **`find-skills`, `hindsight-docs`, `microsoft-foundry`, `mcp-scripting`,
   `self-learning`** → `~/.agents/skills/` (cross-agent convention) or from
   their own packages. Install on demand via the `find-skills` skill; not
@@ -571,6 +573,10 @@ this session, so the npm extensions and MCP servers are **not yet loaded** —
 continue from step 8.
 
 ## 8. Memory (pi-book)
+
+The CLI capture path also checks for credential-shaped text before any
+embedding or capture-model call. It refuses matching excerpts; the heuristic
+does not replace careful secret hygiene. Private session files remain local.
 
 Full reference: [docs/memory.md](docs/memory.md); measurements:
 [docs/memory-benchmarks.md](docs/memory-benchmarks.md).
@@ -706,14 +712,14 @@ pi                       # launches; no config errors
 /memory                  # pi-book status (step 8)
 ```
 
-Then check that an extension tool like `ask_user_question` or the pi-lens
-diagnostics tools resolve. If a STDIO MCP server shows disconnected, run its
+Then check that `ask_user`, a hashline operation, or `lsp_diagnostics` works.
+If a STDIO MCP server shows disconnected, run its
 `command` + `args` manually to see the startup error, and confirm `env`/`PATH`
 are set.
 
 Confirm the npm extensions are live: run `pi config` and check the package list
 from step 4 shows everything enabled; try a tool provided by one of them (e.g.
-`ask_user_question` or the pi-lens diagnostics tools).
+`ask_user` or `lsp_diagnostics`).
 
 Also confirm the two things that fail quietly:
 
@@ -722,6 +728,6 @@ Also confirm the two things that fail quietly:
 git -C ~/.pi status --short                        # only config you meant to change
 ```
 
-In pi, `/todo` should respond (from `@gamaraan/todos-tool`), and the footer's
+In pi, `/todo` should respond (from `@ssk_dev/rpiv-todo-lean`), and the footer's
 second line should show your starship prompt and a real token count like
 `22k/1.0M` (step 6b).

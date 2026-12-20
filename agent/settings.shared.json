@@ -1,4 +1,5 @@
 {
+  "quietStartup": true,
   "theme": "gruvbox-material",
   "packages": [
     "npm:@capdiem/pi-ask-user",
@@ -13,7 +14,7 @@
     "npm:pi-simplify",
     "npm:pi-web-access",
     "npm:pi-subagents-lite",
-    "npm:pi-goal"
+    "npm:pi-better-goal"
   ],
   "skills": [
     "-~/.agents/skills/agent-browser",
@@ -21,7 +22,19 @@
   ],
   "defaultTools": [
     "+find",
-    "+codemode"
+    "+codemode",
+    "-copy",
+    "-move",
+    "+replace",
+    "+replace_match",
+    "+insert",
+    "+undo_last_change",
+    "+grep",
+    "+lsp_definition",
+    "+lsp_references",
+    "+lsp_hover",
+    "+lsp_symbols",
+    "+lsp_diagnostics"
   ],
   "compaction": {
     "enabled": true,
@@ -33,5 +46,6 @@
   },
   "statusline": {
     "hide": []
-  }
+  },
+  "watchdog": false
 }

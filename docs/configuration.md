@@ -12,6 +12,7 @@ custom sections our extensions read. First-time setup is [SETUP.md](../SETUP.md)
 | `pi.env` | shared non-secret env switches | yes |
 | `AGENTS.md` | the global system prompt: style, tool routing | yes |
 | `extensions/`, `themes/` (YAML + hand-written JSON) | local extensions, themes | yes |
+| `subagents-lite_example.json` | sanitized subagent defaults and bounded concurrency | yes |
 | `subagents-lite.json` | `pi-subagents-lite` global config: default model, concurrency | **no** — per machine |
 | `agents/` | `pi-subagents-lite` role definitions: model, thinking, tools, prompt per `.md` | **no** — per machine |
 | `keybindings.json` | editor key overrides: Ctrl+Backspace (and Ctrl+H, the raw byte foot/tmux send for it) delete a word | yes |
@@ -42,33 +43,41 @@ every value names a provider and model that exist on one machine:
 - `~/.pi/agent/agents/<role>.md` — one file per role: model, thinking level,
   tool allowlist, and the system prompt as frontmatter plus body.
 
-A shared copy would either leak a private gateway or fail closed on a fresh
+Private role files would name a provider and model that exist on one machine.
+The sanitized example fixes only safe behavior: no implicit extensions or skills,
+25-turn default, replace-mode prompts, and concurrency 2. Install any custom role
+files explicitly; the global `loadExtensionsImplicitly: false` setting otherwise
+keeps those roles from loading the parent harness. Copy it to
+`subagents-lite.json` and adjust private models and per-model caps. Optional
+`task` and `oracle` role files apply the same narrow purpose.
+
+A private shared copy would either leak a private gateway or fail closed on a fresh
 clone. `pi-subagents-lite` replaces the older `pi-subagents`, whose routing
 lived in a `subagents` block in `settings.json` and a tracked `subagents.json`.
 
-Two roles cover the split that matters: cheap width for looking things up, an
-expensive second opinion for deciding. The parent session implements and does
+Two role **examples** cover the split that matters: cheap width for looking
+things up, an expensive second opinion for deciding. The parent session implements and does
 routine review itself — it already holds the conversation, the hashline anchors
 and the diff, and handing that to a child only re-sends context.
 
-| Role | Model | Thinking | Tools | Job |
+| Role | Model (local example) | Thinking | Tools | Job |
 |---|---|---|---|---|
-| `task` | `deepseek-v4.1-flash` | low | read, bash, find + web tools | read-only recon and research; returns the minimum context the parent needs |
-| `oracle` | `xai/grok-4.7` | high | read, bash, find + web tools | hard decisions, change review, verification of claims against the source |
+| `task` | fast LiteLLM model | high | read, bash, grep, find + web tools | read-only recon and research; returns the minimum context the parent needs |
+| `oracle` | strong LiteLLM reasoning model | high | read, bash, grep, find | hard decisions, change review, verification of claims against the source |
+
+These are private role-file examples, not claims about which models are
+available. `~/.pi/agent/agents/` may not exist. Create the roles from your
+`model-state.json` choices. A role named `Explore` is also available from the
+package itself; it is not a substitute for this optional custom policy.
 
 `task` is read-only on purpose: a recon spawn that can write is a bug waiting
-to happen. Both roles carry the web tools (~1.7k tokens per spawn) because
-verification sometimes needs evidence that is not in the repo: provider syntax,
-library behavior, a changelog that contradicts a comment. `oracle` sits on
-`xai/*`, so it spends the SuperGrok subscription rather than the OpenCode pool.
-If the subscription hits its limit, escalate to `commandcode/zai-org/GLM-5.3` or
-`commandcode/moonshotai/Kimi-K3.1-Pro`, never to their `opencode-go/*` twins (see
-the routing rule below).
+to happen. Add web tools only if its task needs external evidence. `oracle` should use a strong model. Preserve distinct upstream families when
+you need independent council seats. Refresh available models before selecting either role.
+No fixed subscription provider or obsolete model ID belongs in this shared guide.
 
 `subagents-lite.json` deliberately sets no `agent.default`. Model precedence is
 session override > project file > `subagents-lite.json` > agent frontmatter >
-parent, so a config-wide default would silently outrank every role file: the
-first version set one and `oracle` ran on `deepseek-v4.1-flash` instead of grok.
+parent, so a config-wide default would silently outrank every role file.
 Each role names its own model; a role file that omits `model` inherits the
 parent.
 
@@ -166,8 +175,8 @@ here is still read (and `pi-book.json` wins).
 overrides `pi.env`, and your shell overrides both. `pi.env` is committed, so
 secrets never go there. Values expand `$NAME` and `${NAME}` from the
 environment (`$$` is a literal `$`) unless single-quoted, so a shared line can
-point at `$HOME` instead of one user's absolute path. It holds `PI_DIET` and
-`PI_HASHLINE_DIR` today.
+point at `$HOME` instead of one user's absolute path. `PI_HASHLINE_DIR` selects
+the hashline state path. Prompt-diet is retired. Keep `PI_DIET=off` for older local extension copies.
 
 Env switches read by our extensions:
 
@@ -184,6 +193,10 @@ Env switches read by our extensions:
 | `LITELLM_BASE_URL` | litellm-auto | gateway URL |
 
 ## Settings: shared and live
+
+`watchdog: false` disables automatic recovery turns. It keeps T3 or `pi-better-goal` as the sole scheduler. Use `/watchdog on|off` only for an unstable endpoint. It persists the `watchdog` preference; `/reload` then applies it.
+
+
 
 pi reads one global settings file, `agent/settings.json`, and rewrites it
 whenever you toggle something (Ctrl+T, `/settings`, the model and thinking
