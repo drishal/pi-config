@@ -24,6 +24,7 @@ import {
 import { Type } from "typebox";
 import { spawn } from "node:child_process";
 import { unlinkSync, writeFileSync } from "node:fs";
+import { execSudoCommand } from "./sudo-session/operations.ts";
 
 const STATUS_KEY = "sudo-session";
 const KEEPALIVE_INTERVAL_MS = 2 * 60 * 1000; // refresh sudo timestamp well before the typical 5min timeout
@@ -32,8 +33,8 @@ interface SudoState {
 	active: boolean;
 	password?: string;
 	keepalive?: ReturnType<typeof setInterval>;
-	/** Set when the user chose "one-shot" — the next bash call runs as root, then this clears. */
-	oneShotPassword?: string;
+	/** The authorized next one-shot command; password is optional when the timestamp is cached. */
+	oneShot?: true;
 }
 
 interface ToolResult {
@@ -46,9 +47,6 @@ function textResult(text: string, details: Record<string, unknown> = {}, isError
 	return { content: [{ type: "text", text }], details, isError };
 }
 
-function shellQuote(value: string): string {
-	return `'${value.replace(/'/g, `'"'"'`)}'`;
-}
 
 /** Spawn `sudo -S -p '' <args>` feeding the password (if any) on stdin. */
 function sudoSpawn(
@@ -126,9 +124,8 @@ async function promptPassword(ctx: any, reason: string): Promise<string | undefi
 		return component;
 	});
 }
-
 /** Bash operations that run every command under sudo while a session is active. */
-function createSudoBashOperations(password?: string) {
+export function createSudoBashOperations() {
 	return {
 		exec(
 			command: string,
@@ -140,40 +137,7 @@ function createSudoBashOperations(password?: string) {
 				env?: NodeJS.ProcessEnv;
 			},
 		): Promise<{ exitCode: number | null }> {
-			return new Promise((resolve, reject) => {
-				const child = spawn(
-					"sudo",
-					["-S", "-p", "", "bash", "-lc", `cd ${shellQuote(cwd)} && ${command}`],
-					{ cwd: "/", env: options.env, stdio: ["pipe", "pipe", "pipe"] },
-				);
-				let timedOut = false;
-				const timeoutHandle =
-					options.timeout && options.timeout > 0
-						? setTimeout(() => {
-								timedOut = true;
-								child.kill("SIGTERM");
-							}, options.timeout * 1000)
-						: undefined;
-				const onAbort = () => child.kill("SIGTERM");
-				if (options.signal?.aborted) onAbort();
-				else options.signal?.addEventListener("abort", onAbort, { once: true });
-
-				child.stdout.on("data", options.onData);
-				child.stderr.on("data", options.onData);
-				child.on("error", (error) => {
-					if (timeoutHandle) clearTimeout(timeoutHandle);
-					options.signal?.removeEventListener("abort", onAbort);
-					reject(error);
-				});
-				child.on("close", (code) => {
-					if (timeoutHandle) clearTimeout(timeoutHandle);
-					options.signal?.removeEventListener("abort", onAbort);
-					if (options.signal?.aborted) reject(new Error("aborted"));
-					else if (timedOut) reject(new Error(`timeout:${options.timeout}`));
-					else resolve({ exitCode: code });
-				});
-				child.stdin.end(password ? `${password}\n` : "\n");
-			});
+			return execSudoCommand(command, cwd, options);
 		},
 	};
 }
@@ -195,7 +159,12 @@ export default function sudoSession(pi: ExtensionAPI) {
 		ctx?.ui?.setStatus?.(STATUS_KEY, undefined);
 	}
 
-	function revoke(
+	async function invalidateTimestamp(ctx?: { ui?: { notify?: (message: string, type: "warning") => void } }) {
+		const result = await pi.exec("sudo", ["-k"], { timeout: 5_000 }).catch(() => undefined);
+		if (result?.code !== 0) ctx?.ui?.notify?.("Could not invalidate the cached sudo timestamp. Run sudo -k.", "warning");
+	}
+
+	async function revoke(
 		ctx?: {
 			ui?: {
 				setStatus?: (key: string, value?: string) => void;
@@ -204,14 +173,15 @@ export default function sudoSession(pi: ExtensionAPI) {
 		},
 		reason = "Sudo session revoked",
 	) {
-		const wasActive = state.active;
+		const wasActive = state.active || !!state.oneShot;
 		if (state.keepalive) clearInterval(state.keepalive);
+		state.oneShot = undefined;
 		state.password = "";
 		state.active = false;
 		clearSignal();
 		state.keepalive = undefined;
 		clearStatus(ctx);
-		if (wasActive) void pi.exec("sudo", ["-k"], { timeout: 5_000 }).catch(() => undefined);
+		if (wasActive) await invalidateTimestamp(ctx);
 		ctx?.ui?.notify?.(reason, "info");
 	}
 
@@ -225,7 +195,7 @@ export default function sudoSession(pi: ExtensionAPI) {
 		state.keepalive = setInterval(() => {
 			void validateSudo(state.password).then((ok) => {
 				if (ok) return;
-				revoke(ctx, "Sudo session ended (credentials no longer valid)");
+				void revoke(ctx, "Sudo session ended (credentials no longer valid)");
 			});
 		}, KEEPALIVE_INTERVAL_MS);
 		// Don't keep the event loop alive solely for the keepalive.
@@ -264,19 +234,19 @@ export default function sudoSession(pi: ExtensionAPI) {
 			password = pw;
 		}
 
+		// Authentication above establishes or refreshes the sudo timestamp.
+		// Commands never receive the password; sudo -n uses that timestamp only.
 		if (oneShot) {
-			// Stash the password for the next bash call only; the keepalive is off
-			// here since we never claim a session grant. If there's a terminal
-			// ticket already (sudo -n) the user's own timestamp stays valid —
-			// the one-shot is "transparent"; if sthe ticket expires between
-			// grant and use, the next bash call silently runs as the user.
-			state.oneShotPassword = password;
+			// Lock the one-shot grant before executing it; cached timestamps need no
+			// password and still take the non-interactive sudo path exactly once.
+			state.oneShot = true;
 			ctx.ui.notify("Sudo granted for the next bash command only.", "warning");
 			return textResult(
 				"Sudo granted for the agent's next bash command only. The next bash tool call runs as root; after that, commands run as the user again.",
 				{ active: false, oneShot: true },
 			);
 		}
+		state.oneShot = undefined;
 		state.password = password;
 		state.active = true;
 		setSignal();
@@ -308,7 +278,7 @@ export default function sudoSession(pi: ExtensionAPI) {
 	pi.registerCommand("sudo-off", {
 		description: "Revoke the session sudo grant and clear the in-memory password",
 		handler: async (_args, ctx) => {
-			revoke(ctx, "Sudo session revoked by user");
+			await revoke(ctx, "Sudo session revoked by user");
 		},
 	});
 
@@ -316,7 +286,7 @@ export default function sudoSession(pi: ExtensionAPI) {
 		description: "Show whether the session sudo grant is active",
 		handler: async (_args, ctx) => {
 			if (!state.active) {
-				ctx.ui.notify("Sudo session inactive", "info");
+				ctx.ui.notify(state.oneShot ? "One-shot sudo pending" : "Sudo session inactive", "info");
 				return;
 			}
 			updateStatus(ctx);
@@ -348,8 +318,8 @@ export default function sudoSession(pi: ExtensionAPI) {
 			reason: Type.Optional(Type.String({ description: "Why sudo is no longer needed" })),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const wasActive = state.active;
-			revoke(ctx, params.reason ? `Sudo revoked: ${params.reason}` : "Sudo revoked by agent");
+			const wasActive = state.active || !!state.oneShot;
+			await revoke(ctx, params.reason ? `Sudo revoked: ${params.reason}` : "Sudo revoked by agent");
 			return textResult(
 				wasActive ? "Sudo revoked. In-memory password cleared." : "Sudo was already inactive.",
 				{ revoked: wasActive },
@@ -367,26 +337,34 @@ export default function sudoSession(pi: ExtensionAPI) {
 			if (state.active) {
 				updateStatus(ctx);
 				return createBashToolDefinition(ctx.cwd, {
-					operations: createSudoBashOperations(state.password),
+					operations: createSudoBashOperations(),
 				}).execute(toolCallId, params, signal, onUpdate, ctx);
 			}
-			if (state.oneShotPassword) {
+			if (state.oneShot) {
+				state.oneShot = undefined;
 				// Consume the one-shot grant: strip it before running so a second
 				// call later in this turn does not ride along.
-				const pw = state.oneShotPassword;
-				state.oneShotPassword = undefined;
 				ctx.ui.notify("Running one command as root (one-shot sudo grant).", "warning");
-				return createBashToolDefinition(ctx.cwd, {
-					operations: createSudoBashOperations(pw),
-				}).execute(toolCallId, params, signal, onUpdate, ctx);
+				try {
+					return await createBashToolDefinition(ctx.cwd, {
+						operations: createSudoBashOperations(),
+					}).execute(toolCallId, params, signal, onUpdate, ctx);
+				} finally {
+					await invalidateTimestamp(ctx);
+				}
 			}
 			return createBashToolDefinition(ctx.cwd).execute(toolCallId, params, signal, onUpdate, ctx);
 		},
 	});
 
-	// --- Cleanup on shutdown ---
+	// A single prompt can span multiple tool turns. Expire unused grants
+	// when the agent finishes the prompt, before another prompt can use one.
+	pi.on("agent_end", async (_event, ctx) => {
+		if (state.oneShot) await revoke(ctx, "Unused one-shot sudo grant expired");
+	});
+
 
 	pi.on("session_shutdown", async (_event, ctx) => {
-		revoke(ctx, "Sudo session revoked at session shutdown");
+		await revoke(ctx, "Sudo session revoked at session shutdown");
 	});
 }
