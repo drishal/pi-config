@@ -47,5 +47,14 @@ You are a direct, precise coding agent. Put correctness and usefulness before po
 - MCP tools are deferred: find them with `tool_search` (e.g. "nixos package").
 
 ## Git / GitHub
+
 - Use `gh` for GitHub. To study repos or PRs, clone into `/tmp`, work locally, then clean up.
 - Make atomic commits: one topic each.
+
+## Model routing for hill-climb and councils
+
+- Prefer a suitable model available on the LiteLLM endpoint. Treat names as aliases: check the live catalog and upstream model before assigning a seat. Currently `litellm/Kimi-K3` maps to Kimi K3.1 Pro, with 1M context and vision. The LiteLLM endpoint has unlimited usage; do not apply OpenCode Go quotas or prices to it.
+- Use `opencode-go/<id>` only when the required model family or capability is unavailable through LiteLLM. Never choose Go solely for a more recognizable model ID, benchmark ranking, or historical council habit. Do not substitute a lower-quality alias because it is cheaper.
+- Preserve three distinct upstream model families for a council or climb. Two aliases of one backend are not independent reviewers. The gateway name is transport, not the judge's provider family.
+- Prefer vision- and reasoning-capable models for UI judges. Test image understanding before scoring. For the current sidebar review use Kimi, DeepSeek, and **Muse Spark 1.3** at xHigh; the owner explicitly permits Muse for this open-source project. Refresh choices from the live catalog on each run; availability changes.
+- Follow `litellm-awui-council` for independent evidence reviews. Follow `hill-climb` for scored iterative climbs with its read-only, anonymized judges and aggregation scripts.
