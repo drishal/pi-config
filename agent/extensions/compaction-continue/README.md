@@ -12,6 +12,12 @@ pi install npm:@badliveware/pi-compaction-continue
 
 No external services, credentials, or extra CLIs are required.
 
+## Enable or disable
+
+Automatic watchdog turns default **off**. Use `/watchdog on|off` or `/compaction-continue on|off` to persist a preference in `agent/settings.json`. `watchdog: false` is the shared default, preventing conflicts with T3 orchestration or `pi-better-goal`. Enable it deliberately for unstable endpoints. Run `/reload` to apply changed preferences. Turning it off also clears pending nudges.
+
+Generic stall recovery only runs with `PI_CONTINUE_ASSISTANT_STALL=1`. Tracking settings are independent of automatic recovery.
+
 ## How it works
 
 The extension watches two low-risk recovery cases and sends an automated watchdog nudge only when Pi is idle. The nudge tells the agent that it is not a new user request, to self-check completion through a dedicated tool call, and then either continue real work or stop.
@@ -72,6 +78,8 @@ Use the read-only `compaction_continue_state` tool to inspect the effective trac
 | Command | What it does |
 | --- | --- |
 | `/compaction-continue` | Show status, active loop detection, current assistant-stall streak, and whether passive tracking is enabled. |
-| `/compaction-continue on` | Enable auto-continue. |
-| `/compaction-continue off` | Disable auto-continue. |
+| `/watchdog` | Show status. |
+| `/watchdog on` | Persist automatic recovery on. |
+| `/watchdog off` | Persist automatic recovery off and clear pending nudges. |
+| `/compaction-continue` | Alias for `/watchdog`. |
 | `/ralph-compact-watchdog` | Compatibility alias for older local setups. |

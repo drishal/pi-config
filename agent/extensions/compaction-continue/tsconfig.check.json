@@ -1,0 +1,46 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "types": [
+      "node"
+    ],
+    "typeRoots": [
+      "/home/drishal/.pi/agent/install/releases/1.10.0/node_modules/@types"
+    ],
+    "paths": {
+      "@mariozechner/pi-coding-agent": [
+        "../../install/releases/1.10.0/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts"
+      ],
+      "@mariozechner/pi-ai": [
+        "../../install/releases/1.10.0/node_modules/@earendil-works/pi-ai/dist/index.d.ts"
+      ],
+      "@mariozechner/pi-agent-core": [
+        "../../install/releases/1.10.0/node_modules/@earendil-works/pi-agent-core/dist/index.d.ts"
+      ],
+      "@earendil-works/pi-coding-agent": [
+        "../../install/releases/1.10.0/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts"
+      ],
+      "typebox": [
+        "../../install/releases/1.10.0/node_modules/typebox/build/index.d.mts"
+      ],
+      "typebox/compile": [
+        "../../install/releases/1.10.0/node_modules/typebox/build/compile/index.d.mts"
+      ],
+      "typebox/value": [
+        "../../install/releases/1.10.0/node_modules/typebox/build/value/index.d.mts"
+      ]
+    }
+  },
+  "files": [
+    "index.ts",
+    "preferences.ts",
+    "src/runtime.ts",
+    "src/model.ts"
+  ]
+}

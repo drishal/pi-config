@@ -19,6 +19,9 @@ export interface WatchdogNudgeRequest {
 }
 
 export const RECOVERY_DELAY_MS = 1_000;
+export function assistantStallRecoveryEnabled(): boolean {
+	return process.env.PI_CONTINUE_ASSISTANT_STALL === "1";
+}
 export const ASSISTANT_IDLE_DELAY_MS = 2_000;
 export const MAX_ASSISTANT_IDLE_RECOVERIES_PER_STREAK = 3;
 export const MESSAGE_TYPE_WATCHDOG_NUDGE = "compaction-continue:watchdog-nudge";

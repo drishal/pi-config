@@ -1,4 +1,4 @@
-import { Type } from "@mariozechner/pi-ai";
+import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import {
 	analyzeCompactionRecovery,
@@ -16,8 +16,10 @@ import {
 	MESSAGE_TYPE_WATCHDOG_NUDGE,
 	RECOVERY_DELAY_MS,
 	WATCHDOG_ANSWER_TOOL,
+	assistantStallRecoveryEnabled,
 } from "./model.ts";
 import type { WatchdogNudgeDetails, WatchdogNudgeRequest } from "./model.ts";
+import { defaultSettingsPath, watchdogEnabled, writeWatchdogPreference } from "../preferences.ts";
 import { appendTrackingLog, loadTrackingConfig, makeTrackingEvent, trackingLogPath, type TrackingEvent, type TrackingSource } from "./tracking.ts";
 
 function registerWatchdogMessageRenderer(pi: ExtensionAPI): void {
@@ -35,7 +37,7 @@ function registerWatchdogMessageRenderer(pi: ExtensionAPI): void {
 }
 
 export function registerCompactionContinue(pi: ExtensionAPI): void {
-	let enabled = true;
+	let enabled = false;
 	let pendingTimer: ReturnType<typeof setTimeout> | undefined;
 	let pendingAssistantIdleTimer: ReturnType<typeof setTimeout> | undefined;
 	let lastRecoveredCompactionId: string | undefined;
@@ -312,20 +314,30 @@ export function registerCompactionContinue(pi: ExtensionAPI): void {
 		const value = args.trim().toLowerCase();
 		if (value === "on" || value === "enable") enabled = true;
 		else if (value === "off" || value === "disable") enabled = false;
-
+		else if (value) { ctx.ui.notify("Usage: /watchdog [on|off]", "warning"); return; }
+		if (value) {
+			writeWatchdogPreference({ settingsPath: defaultSettingsPath() }, enabled);
+			if (!enabled) { clearAssistantIdleTimer(); if (pendingTimer) clearTimeout(pendingTimer); pendingTimer = undefined; }
+			ctx.ui.notify("Watchdog preference saved. Run /reload to apply extension startup behavior.", "info");
+		}
 		refreshTrackingConfig(ctx);
 		updateStatus(ctx);
 		const activeLoop = findMostRecentActiveLoop(ctx);
 		ctx.ui.notify(
 			`Compaction continue: ${enabled ? "enabled" : "disabled"}${
 				activeLoop ? `\nActive loop: ${activeLoop.name} (iteration ${activeLoop.iteration})` : "\nNo active loop detected"
-			}\nAssistant stall watch: ${enabled ? "armed" : "disabled"}${assistantIdleRecoveryStreak > 0 ? `\nCurrent stall streak: ${assistantIdleRecoveryStreak}` : ""}\nPassive tracking: ${trackingEnabled ? "enabled" : "disabled"}${trackingLoadedPaths.length > 0 ? `\nTracking config: ${trackingLoadedPaths.join(", ")}` : ""}`,
+			}\nAssistant stall watch: ${!enabled ? "disabled" : assistantStallRecoveryEnabled() ? "opt-in" : "quiet default"}${assistantIdleRecoveryStreak > 0 ? `\nCurrent stall streak: ${assistantIdleRecoveryStreak}` : ""}\nPassive tracking: ${trackingEnabled ? "enabled" : "disabled"}${trackingLoadedPaths.length > 0 ? `\nTracking config: ${trackingLoadedPaths.join(", ")}` : ""}`,
 			"info",
 		);
 	}
 
+	pi.registerCommand("watchdog", {
+		description: "Enable/disable automatic recovery turns; persists settings.json watchdog",
+		handler: async (args, ctx) => reportStatus(args, ctx),
+	});
+
 	pi.registerCommand("compaction-continue", {
-		description: "Toggle/status for watchdog nudges after idle compactions and stalled continuation turns",
+		description: "Alias for /watchdog",
 		handler: async (args, ctx) => reportStatus(args, ctx),
 	});
 
@@ -369,6 +381,12 @@ export function registerCompactionContinue(pi: ExtensionAPI): void {
 
 	pi.on("turn_end", async (event, ctx) => {
 		if (messageRole(event.message) !== "assistant") return;
+		const assistantMessage = event.message as { stopReason?: string };
+		if (assistantMessage.stopReason !== "length" && !assistantStallRecoveryEnabled()) {
+			assistantIdleRecoveryStreak = 0;
+			clearAssistantIdleTimer();
+			return;
+		}
 		if (!shouldRecoverStalledAssistantTurn(event.message, { hadToolResultSincePreviousUser: hadToolResultSinceLastUser })) {
 			assistantIdleRecoveryStreak = 0;
 			clearAssistantIdleTimer();
@@ -379,6 +397,7 @@ export function registerCompactionContinue(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
+		enabled = watchdogEnabled(pi);
 		refreshTrackingConfig(ctx);
 		updateStatus(ctx);
 		recentEvents.length = 0;
@@ -394,7 +413,7 @@ export function registerCompactionContinue(pi: ExtensionAPI): void {
 		}
 
 		const stallAnalysis = analyzeLatestAssistantStall(ctx.sessionManager.getBranch());
-		if (enabled && stallAnalysis.shouldRecover) {
+		if (enabled && assistantStallRecoveryEnabled() && stallAnalysis.shouldRecover) {
 			assistantIdleRecoveryStreak = Math.max(assistantIdleRecoveryStreak, stallAnalysis.streak);
 			scheduleAssistantIdleRecovery(ctx, stallAnalysis.reason ?? "assistant-promised-continuation");
 		}
