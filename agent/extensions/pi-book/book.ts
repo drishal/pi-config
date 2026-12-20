@@ -245,8 +245,8 @@ export class Book {
 	private write(rel: string, content: string): void {
 		const abs = path.join(this.root, rel);
 		fs.mkdirSync(path.dirname(abs), { recursive: true });
-		const tmp = `${abs}.tmp`;
-		fs.writeFileSync(tmp, content.endsWith("\n") ? content : `${content}\n`);
+		const tmp = `${abs}.${process.pid}.tmp`;
+		fs.writeFileSync(tmp, content.endsWith("\n") ? content : `${content}\n`, { mode: 0o600 });
 		fs.renameSync(tmp, abs);
 	}
 
@@ -263,7 +263,7 @@ export class Book {
 		const base = path.basename(rel, ".md");
 		fs.mkdirSync(dir, { recursive: true });
 		const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-		fs.writeFileSync(path.join(dir, `${base}.${stamp}.md`), current);
+		fs.writeFileSync(path.join(dir, `${base}.${stamp}.md`), current, { mode: 0o600 });
 		const old = fs
 			.readdirSync(dir)
 			.filter((n) => n.startsWith(`${base}.`) && n.endsWith(".md"))
@@ -296,6 +296,7 @@ export class Book {
 	 * needed. Returns false when the exact fact is already recorded in scope.
 	 */
 	add(scope: Scope, chapter: string, section: string, text: string, opts: { project?: string; summary?: string; date?: string } = {}): boolean {
+		if (!this.saved) return this.batch(() => this.add(scope, chapter, section, text, opts));
 		const fact = cleanFact(text);
 		if (!fact) return false;
 		const projects = opts.project ? [opts.project] : [];
@@ -345,6 +346,7 @@ export class Book {
 
 	/** Replace one session's digest (or add it). Empty `bullets` removes it. */
 	setJournal(project: string, sid: string, date: string, title: string, bullets: string[]): void {
+		if (!this.saved) return this.batch(() => this.setJournal(project, sid, date, title, bullets));
 		const rel = this.journalRel(project);
 		const raw = this.read(rel) ?? "---\nsummary: Recent sessions — what was done, tried and left open (expires)\n---\n# Journal\n";
 		const tag = `[s:${sid}]`;
@@ -365,6 +367,7 @@ export class Book {
 
 	/** Drop digests older than `ttlDays` (0 keeps everything). Returns what was dropped, for promotion. */
 	expireJournal(project: string, ttlDays: number, now = new Date()): JournalEntry[] {
+		if (!this.saved) return this.batch(() => this.expireJournal(project, ttlDays, now));
 		if (!ttlDays) return [];
 		const cutoff = new Date(now.getTime() - ttlDays * 86_400_000).toISOString().slice(0, 10);
 		const entries = this.journal(project);
@@ -381,11 +384,18 @@ export class Book {
 
 	/** Run several edits with one .history/ backup per chapter, so a long batch cannot rotate out the original. */
 	batch<T>(fn: () => T): T {
-		this.saved = new Set();
+		if (this.saved) return fn();
+		// flock(1) locks the inherited open file description. The parent
+		// keeps it until close, including across atomic chapter replacements.
+		fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
+		const fd = fs.openSync(path.join(this.root, ".write.lock"), "a", 0o600);
 		try {
+			execFileSync("flock", ["-w", "3", "3"], { stdio: ["ignore", "ignore", "pipe", fd] });
+			this.saved = new Set();
 			return fn();
 		} finally {
 			this.saved = undefined;
+			fs.closeSync(fd);
 		}
 	}
 
@@ -394,6 +404,7 @@ export class Book {
 	 * such as the benchmark's raw conversation sessions.
 	 */
 	appendSection(rel: string, heading: string, lines: string[], date: string, summary?: string): void {
+		if (!this.saved) return this.batch(() => this.appendSection(rel, heading, lines, date, summary));
 		let raw = this.read(rel);
 		if (raw === undefined) {
 			const chapter = path.basename(rel, ".md");
@@ -419,6 +430,7 @@ export class Book {
 
 	/** Replace (or with `text` undefined, delete) one resolved bullet; the chapter touched. */
 	change(hit: { rel: string; line: string }, text: string | undefined): string | undefined {
+		if (!this.saved) return this.batch(() => this.change(hit, text));
 		const raw = this.read(hit.rel) ?? "";
 		const lines = raw.split("\n");
 		const i = lines.indexOf(hit.line);
@@ -439,6 +451,7 @@ export class Book {
 
 	/** Replace a whole chapter (used by consolidation); the old text goes to .history/. */
 	replaceChapter(rel: string, content: string): void {
+		if (!this.saved) return this.batch(() => this.replaceChapter(rel, content));
 		this.backup(rel);
 		this.write(rel, content);
 	}
@@ -486,6 +499,7 @@ export class Book {
 
 	/** Write an appendix, replacing one with the same title (its old text goes to .history/). */
 	writeAppendix(scope: Scope, title: string, summary: string, body: string, opts: { project?: string; session?: string; date?: string } = {}): { rel: string; replaced: boolean } {
+		if (!this.saved) return this.batch(() => this.writeAppendix(scope, title, summary, body, opts));
 		const rel = this.appendixRel(scope, kebab(title), opts.project);
 		const replaced = this.read(rel) !== undefined;
 		if (replaced) this.backup(rel);
@@ -497,6 +511,7 @@ export class Book {
 
 	/** Delete an appendix; its text goes to .history/. False when there is none. */
 	removeAppendix(rel: string): boolean {
+		if (!this.saved) return this.batch(() => this.removeAppendix(rel));
 		if (this.read(rel) === undefined) return false;
 		this.backup(rel);
 		fs.rmSync(path.join(this.root, rel), { force: true });
@@ -510,6 +525,7 @@ export class Book {
 	 * Callers re-write INDEX.md themselves afterwards.
 	 */
 	moveChapter(oldRel: string, newProject: string): string {
+		if (!this.saved) return this.batch(() => this.moveChapter(oldRel, newProject));
 		const m = /^projects\/([^/]+)\/([^/]+\.md)$/.exec(oldRel);
 		if (!m) return "";
 		const [, from, chapterFile] = m;
@@ -527,6 +543,7 @@ export class Book {
 
 	/** Regenerate INDEX.md: every chapter's summary and section headings, and every appendix. */
 	writeIndex(): void {
+		if (!this.saved) return this.batch(() => this.writeIndex());
 		const lines = ["# Memory index", "", "Generated — do not edit. Chapters and their sections, then appendices; read one with the memory tool.", ""];
 		const chapters = this.chapters();
 		const appendices = this.appendices();

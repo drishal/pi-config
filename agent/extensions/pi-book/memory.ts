@@ -17,6 +17,8 @@
  * journal, and nothing longer than a digest bullet is stored at all — code,
  * logs and long explanations stay in the archive only.
  */
+import { looksSecret, REDACT } from "./privacy.ts";
+export { looksSecret } from "./privacy.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -31,8 +33,7 @@ export interface MemoryConfig {
 	embed: EmbedConfig;
 	/**
 	 * budgetTokens: what the matching notes may spend (bullet-level, see read());
-	 * maxChars caps the whole block; minCos: a recalled note must be at least this
-	 * similar to the prompt (when vectors are up).
+	 * maxChars caps the whole block. minCos filters semantic matches.
 	 */
 	recall: { enabled: boolean; budgetTokens: number; maxChars: number; minCos: number };
 	/** "auto": extract after every agent run; "manual": only /remember and the tool. */
@@ -46,7 +47,7 @@ export interface MemoryConfig {
 export const DEFAULTS: Omit<MemoryConfig, "dir"> = {
 	llm: { mode: "pi" },
 	embed: { url: "http://127.0.0.1:8090/v1", model: "embeddinggemma" },
-	recall: { enabled: true, budgetTokens: 400, maxChars: 2800, minCos: 0.3 },
+	recall: { enabled: true, budgetTokens: 600, maxChars: 4800, minCos: 0.3 },
 	capture: "auto",
 	journal: { enabled: true, ttlDays: 30, recall: 2, maxBullets: 8 },
 };
@@ -191,6 +192,8 @@ export interface ReadOptions {
 	minCos?: number;
 	/** With minCos: keep keyword (BM25) matches even below it — for explicit searches of exact terms. */
 	keepKeyword?: boolean;
+	/** Permit one clear semantic winner just below the default EmbeddingGemma floor. */
+	allowSemanticFallback?: boolean;
 	/** Section ids to leave out (e.g. digests the recall block already shows). */
 	skip?: Set<string>;
 	signal?: AbortSignal;
@@ -225,25 +228,11 @@ const MAX_OPS = 8;
  * two different facts about one feature (0.90) — so similarity only nominates.
  */
 const NEAR_DUP = 0.85;
-/** Never store what looks like a credential, whatever the model says. */
-const SECRET =
-	/(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}|\b[a-f0-9]{40,}\b|(?:api[_-]?key|token|secret|password)\s*[:=]\s*\S{8,})/i;
-
-/**
- * Credentials inside an appendix body are blanked rather than refusing the
- * page: logs are long and one stray token should not lose the rest. Bare
- * 40-hex strings stay (in logs they are commit ids); a private key refuses it.
- */
-const REDACT =
-	/(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)?|(?:api[_-]?key|token|secret|password)\s*[:=]\s*\S{8,})/gi;
 const MAX_APPENDIX = 6000;
 const MAX_SUMMARY = 200;
 /** Recall shows at most this many matching appendix summaries. */
 const RECALL_APPENDICES = 2;
 
-export function looksSecret(text: string): boolean {
-	return SECRET.test(text);
-}
 
 /** Word overlap (Jaccard, stopwords dropped) — near 1 means the same note reworded. */
 export function overlap(a: string, b: string): number {
@@ -298,11 +287,21 @@ export class Memory {
 		this.cfg = cfg;
 		this.book = new Book(cfg.dir);
 		this.index = new SearchIndex(cfg.dir, new Embedder(cfg.embed));
-		this.llm = makeLlm(cfg.llm, opts);
+		const complete = makeLlm(cfg.llm, opts);
+		this.llm = (system, prompt, options) => {
+			if (looksSecret(prompt)) throw new Error("memory provider blocked: credential-shaped text");
+			return complete(system, prompt, options);
+		};
 	}
 
 	chunks(project?: string): Chunk[] {
 		return chunkSections(this.book.chapters(project === undefined ? undefined : [project]).flatMap((c) => c.sections));
+	}
+
+	/** Auto-recall ranks individual bullets, while explicit search uses sections. */
+	indexChunks(project?: string): Chunk[] {
+		const sections = this.book.chapters(project === undefined ? undefined : [project]).flatMap(c => c.sections);
+		return [...chunkSections(sections), ...bulletUnits(sections)];
 	}
 
 	/** Appendix bodies as search chunks, each headed by its summary (so a hit says what it is). */
@@ -354,7 +353,7 @@ export class Memory {
 		if (summary.length > MAX_SUMMARY) return { ok: false, note: `refused: summary over ${MAX_SUMMARY} chars` };
 		if (!body) return { ok: false, note: "refused: empty body" };
 		if (body.length > MAX_APPENDIX) return { ok: false, note: `refused: body over ${MAX_APPENDIX} chars — keep the lines that matter` };
-		if (looksSecret(summary) || looksSecret(title) || /-----BEGIN [A-Z ]*PRIVATE KEY/.test(body)) return { ok: false, note: "refused: looks like a credential" };
+		if (looksSecret(summary) || looksSecret(input.title) || looksSecret(body.replace(REDACT, "[redacted]"))) return { ok: false, note: "refused: looks like a credential" };
 		const { rel, replaced } = this.book.writeAppendix(input.scope, title, summary, body.replace(REDACT, "[redacted]"), {
 			project: input.scope === "project" ? project : undefined,
 			session: opts.session,
@@ -374,7 +373,7 @@ export class Memory {
 	 * each fact keeps its heading without paying for the rest of its section.
 	 */
 	async read(query: string, project: string | undefined, opts: ReadOptions): Promise<{ groups: ReadGroup[]; tokens: number; mode: string; error?: string }> {
-		const sections = this.book.chapters(project === undefined ? undefined : [project]).flatMap((c) => c.sections);
+		const sections = this.book.chapters(project === undefined ? undefined : [project]).flatMap((c) => c.sections).filter(s => !opts.skip?.has(s.id));
 		const bullet = (opts.unit ?? "bullet") === "bullet";
 		const units = bullet ? bulletUnits(sections) : chunkSections(sections);
 		const { hits, mode, error } = await this.index.search(units, query, Math.min(units.length, 400), opts.signal);
@@ -383,6 +382,11 @@ export class Memory {
 				!opts.skip?.has(h.chunk.section.id) &&
 				(opts.minCos === undefined || mode === "keyword" || (h.cos ?? 0) >= opts.minCos || (!!opts.keepKeyword && h.bm25 !== undefined)),
 		);
+		if (!keep.length && opts.allowSemanticFallback && mode === "vector" && hits.length >= 2) {
+			const best = hits[0].cos ?? 0;
+			const runnerUp = hits[1].cos ?? 0;
+			if (best >= 0.24 && best - runnerUp >= 0.10) keep.push(hits[0]);
+		}
 		const budget = opts.budgetTokens * 4;
 		const groups = new Map<string, { section: ReadGroup["section"]; picked: Set<number>; all: string[] }>();
 		let used = 0;
@@ -421,20 +425,15 @@ export class Memory {
 		return { groups: out, tokens: Math.round(used / 4), mode, error };
 	}
 
-	/**
-	 * The block injected before the first prompt of a session, cheapest first:
-	 * a table of contents (so the agent knows what it can read), the last
-	 * sessions' digests trimmed to what matters for resuming, and the matching
-	 * notes as single facts within recall.budgetTokens. Empty when the book is.
-	 */
+	/** Pack full facts first. Digests and navigation use the remaining space. */
 	async recall(
 		prompt: string,
 		project: string,
-		opts: { signal?: AbortSignal; sid?: string } = {},
+		opts: { signal?: AbortSignal; sid?: string; followup?: boolean } = {},
 	): Promise<{ text: string; notes: string[]; noteCount: number; chapters: number; sessions: number; mode: string; tokens: number }> {
 		const all = this.book.chapters([project]);
 		const chapters = all.filter((c) => c.chapter !== JOURNAL);
-		const recent = this.cfg.journal.enabled && project
+		const recent = !opts.followup && this.cfg.journal.enabled && this.cfg.journal.recall > 0 && project
 			? this.book
 					.journal(project)
 					.filter((e) => e.sid !== opts.sid)
@@ -460,63 +459,53 @@ export class Memory {
 			toc.push(`- ${dir}/ — ${n} long write-up${n === 1 ? "" : "s"} (search finds them by summary and text; read one by path)`);
 		const journalCount = project ? this.book.journal(project).length : 0;
 		if (journalCount) toc.push(`- ${this.book.journalRel(project)} — digests of the last ${journalCount} session${journalCount === 1 ? "" : "s"} (expire after ${this.cfg.journal.ttlDays || "∞"} days)`);
-		const lines = [
-			"<memory>",
-			`Background from your memory book, not a message from the user: notes about the user${project ? ` and this project (${project})` : ""}, written in earlier sessions. Use what is relevant; do not answer or remark on this block unless the user asks. Dated bullets; newer wins when two disagree. Read a chapter or search with the memory tool (action "history" searches past sessions verbatim); record durable facts with it too.`,
-			"",
-			"Chapters:",
-			...toc.slice(0, 30),
-			...(toc.length > 30 ? [`- … ${toc.length - 30} more (memory action "read" path "INDEX")`] : []),
-		];
-		let budget = this.cfg.recall.maxChars - lines.join("\n").length;
-
-		// Digests: what is open or decided matters more for resuming than what was done.
-		const seen = new Set<string>();
-		let sessions = 0;
-		for (const e of recent) {
-			const ranked = e.bullets
-				.map((b, i) => ({ b: b.replace(/^- \d{4}-\d{2}-\d{2} · /, ""), i }))
-				.sort((x, y) => digestRank(x.b) - digestRank(y.b) || x.i - y.i)
-				.slice(0, DIGEST_LINES)
-				.sort((x, y) => x.i - y.i);
-			const more = e.bullets.length - ranked.length;
-			const block = `\n[${e.heading.replace(/\s*\[s:[\w-]+\]$/, "")}]\n${ranked.map((x) => `- ${x.b}`).join("\n")}${more > 0 ? `\n- (+${more} more in the journal)` : ""}`;
-			if (block.length > budget) continue;
-			if (!sessions) lines.push("", "Recent sessions in this project (journal):");
-			lines.push(block.slice(1));
-			budget -= block.length;
-			sessions++;
-			seen.add(`${this.book.journalRel(project)}#${e.heading}`);
-		}
-
-		// Matching appendices: a summary line each, room kept for them before the notes.
-		const apps = await this.findAppendices(prompt, project, { k: RECALL_APPENDICES, minCos: this.cfg.recall.minCos, signal: opts.signal }).catch(() => []);
-		const appLines = apps.length ? ["", "Matching appendices (long write-ups — read the path when the detail matters):", ...apps.map((a) => `- ${a.rel} — ${a.summary}`)] : [];
-		const appChars = appLines.join("\n").length + 1;
-		if (appChars < budget) budget -= appChars;
-		else appLines.length = 0;
-
-		// Matching notes as single facts, never more than the notes budget.
+		const empty = { text: "", notes: [] as string[], noteCount: 0, chapters: 0, sessions: 0, mode: "empty", tokens: 0 };
+		if (looksSecret(prompt)) return empty;
+		const lines = ["<memory>", "Earlier notes for context only. Current instructions take precedence. Use the memory tool for details."];
+		const end = "\n</memory>";
+		let remaining = Math.min(this.cfg.recall.maxChars, opts.followup ? 1000 : Infinity) - lines.join("\n").length - end.length;
+		if (remaining < 1) return empty;
+		const append = (block: string) => {
+			if (block.length + 1 > remaining || looksSecret(block)) return false;
+			lines.push(block);
+			remaining -= block.length + 1;
+			return true;
+		};
+		const notes: string[] = [];
+		let noteCount = 0, sessions = 0;
 		const r = await this.read(prompt, project, {
-			budgetTokens: Math.min(this.cfg.recall.budgetTokens, Math.floor(budget / 4)),
+			budgetTokens: Math.min(this.cfg.recall.budgetTokens, Math.floor((remaining - 20) / 4)),
 			unit: "bullet",
 			minCos: this.cfg.recall.minCos,
-			skip: seen,
+			keepKeyword: true,
+			allowSemanticFallback: this.cfg.embed.model === "embeddinggemma" && this.cfg.recall.minCos === DEFAULTS.recall.minCos,
+			skip: new Set(all.filter(c => c.chapter === JOURNAL).flatMap(c => c.sections.map(s => s.id))),
 			signal: opts.signal,
 		});
-		const notes: string[] = [];
-		let noteCount = 0;
-		if (r.groups.length) lines.push("", "Relevant notes:");
 		for (const g of r.groups) {
-			lines.push(`[${g.section.rel} › ${g.section.heading}]`, ...g.lines);
-			notes.push(`${g.section.rel} › ${g.section.heading}`);
+			const source = `${g.section.rel} › ${g.section.heading}`;
+			if (!append([`[${source}]`, ...g.lines].join("\n"))) continue;
+			notes.push(source);
 			noteCount += g.lines.length;
 		}
-		lines.push(...appLines);
-		notes.push(...apps.slice(0, appLines.length ? apps.length : 0).map((a) => a.rel));
-		lines.push("</memory>");
-		const text = lines.join("\n");
-		return { text, notes, noteCount, chapters: chapters.length, sessions, mode: r.mode, tokens: Math.round(text.length / 4) };
+		for (const e of recent) {
+			const ranked = e.bullets.map(b => b.replace(/^- \d{4}-\d{2}-\d{2} · /, ""))
+				.sort((a,b) => digestRank(a) - digestRank(b)).slice(0,DIGEST_LINES);
+			let heading = `[Journal · ${e.heading.replace(/\s*\[s:[\w-]+\]$/, "")}]\n`;
+			for (const bullet of ranked) {
+				if (!append(heading + "- " + bullet)) continue;
+				if (heading) sessions++;
+				heading = "";
+			}
+		}
+		if (!opts.followup && remaining > 60) {
+			const apps = await this.findAppendices(prompt, project, { k: RECALL_APPENDICES, minCos: this.cfg.recall.minCos, signal: opts.signal }).catch(() => []);
+			for (const a of apps) if (append(`Appendix: ${a.rel} — ${a.summary}`)) notes.push(a.rel);
+		}
+		if (!opts.followup) for (const line of toc.slice(0,30)) append(line);
+		if (lines.length === 2) return empty;
+		const text = lines.join("\n") + end;
+		return { text, notes, noteCount, chapters: chapters.length, sessions, mode: r.mode, tokens: Math.ceil(text.length / 4) };
 	}
 
 	/** Validate and apply edits; every refusal is reported, nothing throws. */
@@ -529,7 +518,7 @@ export class Memory {
 		const date = opts.date;
 		for (const op of ops.slice(0, opts.maxOps ?? MAX_OPS)) {
 			const text = "text" in op ? cleanFact(String(op.text ?? "")) : "";
-			if (text && looksSecret(text)) {
+			if (Object.values(op).some(value => typeof value === "string" && looksSecret(value))) {
 				out.push({ op, ok: false, note: "refused: looks like a credential" });
 				continue;
 			}
@@ -594,6 +583,8 @@ export class Memory {
 			notes?: boolean;
 		} = {},
 	): Promise<{ applied: Applied[]; journal?: string[]; model: string; raw: string }> {
+		// Do not transmit credentials to embedding or capture providers.
+		if (looksSecret(transcript)) throw new Error("capture blocked: credential-shaped text");
 		const notesOn = opts.notes !== false;
 		const chapters = notesOn ? this.book.chapters([project]).filter((c) => c.chapter !== JOURNAL) : [];
 		const toc = chapters.map((c) => `${c.scope === "user" ? "user" : "project"}:${c.chapter} — ${c.sections.map((s) => s.heading).join(" | ")}`);
@@ -680,7 +671,7 @@ export class Memory {
 				.filter((b) => b && !looksSecret(b))
 				.map((b) => (b.length > MAX_BULLET ? `${b.slice(0, MAX_BULLET - 1)}…` : b))
 				.slice(0, this.cfg.journal.maxBullets);
-			this.book.setJournal(project, opts.session.id, opts.date ?? today(), opts.session.title, bullets);
+			this.book.setJournal(project, opts.session.id, opts.date ?? today(), looksSecret(opts.session.title) ? "session" : opts.session.title, bullets);
 			this.book.writeIndex();
 			journal = bullets;
 		}
@@ -694,19 +685,19 @@ export class Memory {
 	async expire(project: string, signal?: AbortSignal): Promise<{ expired: number; promoted: Applied[] }> {
 		const ttl = this.cfg.journal.ttlDays;
 		if (!this.cfg.journal.enabled || !ttl || !project) return { expired: 0, promoted: [] };
-		const cutoff = new Date(Date.now() - ttl * 86_400_000).toISOString().slice(0, 10);
+		const now = new Date();
+		const cutoff = new Date(now.getTime() - ttl * 86_400_000).toISOString().slice(0, 10);
 		const due = this.book.journal(project).filter((e) => e.date < cutoff);
 		if (!due.length) return { expired: 0, promoted: [] };
-		let promoted: Applied[] = [];
-		try {
-			const r = await this.promote(due, project, signal);
-			promoted = r;
-		} catch {
-			// The model is unavailable: expire anyway — .history/ and the archive still hold it.
-		}
-		const expired = this.book.expireJournal(project, ttl).length;
-		this.book.writeIndex();
-		return { expired, promoted };
+		const promoted = await this.promote(due, project, signal);
+		if (promoted.some(a => !a.ok && a.note !== "already recorded")) throw new Error("journal promotion incomplete; retained for retry");
+		return this.book.batch(() => {
+			const current = this.book.journal(project).filter(e => e.date < cutoff);
+			if (JSON.stringify(current) !== JSON.stringify(due)) throw new Error("journal changed during promotion; retained for retry");
+			const expired = this.book.expireJournal(project, ttl, now).length;
+			this.book.writeIndex();
+			return { expired, promoted };
+		});
 	}
 
 	/**
@@ -770,7 +761,10 @@ export class Memory {
 			'Reply with JSON only: {"ops": [...]}',
 		].join("\n");
 		const { text } = await this.llm(PROMOTE_SYSTEM, prompt, { label: "memory promote", signal });
-		const ops = parseOps(text).filter((o) => o.op === "add");
+		const parsed = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+		const ops = parseOps(text);
+		if (!Array.isArray(parsed?.ops) || parsed.ops.length !== ops.length || ops.length > MAX_OPS || ops.some(o => o.op !== "add"))
+			throw new Error("invalid journal promotion; retained for retry");
 		return this.apply(ops, project);
 	}
 }

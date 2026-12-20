@@ -67,14 +67,16 @@ code, logs and long explanations are never stored — they stay in the archive.
 | after a capture | embeds the changed sections, so the next search does not wait |
 | session end | waits up to 20 s for an in-flight capture |
 
-**Recall block** (≈400 tokens in practice, capped at `recall.maxChars`):
+**Recall block** uses at most 4,800 characters by default, including headings and separators.
 
-1. the chapters in scope, with up to 6 section headings each
-2. the last 2 sessions' digests, at most 5 lines each — `Open`/`Next`/`Decided`
-   /`Failed` before `Done`
-3. matching notes as single facts under their heading, until
-   `recall.budgetTokens` (400) is spent; a note must reach `recall.minCos` (0.3)
-   similarity to the prompt
+1. Relevant facts get up to 600 estimated tokens. Keyword matches survive the vector similarity filter.
+   With the default EmbeddingGemma threshold, a vector-only query can also keep one match scoring at least 0.24 if it leads the second match by at least 0.10.
+2. Recent journal entries use remaining space, with open work and decisions first.
+3. Matching appendix summaries and chapter navigation fill any space left.
+
+A prompt with at least four new long terms and no long terms shared with the
+last lookup can trigger another search. Up to three follow-up blocks of at most
+1,000 characters each can appear between compactions. Each needs a new source.
 
 It shows in the transcript as one line — `● Memory · 5 chapters, 1 recent
 session, 3 notes recalled · ~430 tokens`; Ctrl+O expands it.
@@ -104,7 +106,13 @@ The model proposes; code decides. Refused or changed regardless of the model:
 - **Copied dates** — a date or bullet the model copied into a fact is stripped.
 - **Only you change notes** — the prompt forbids edits based on the
   assistant's own findings; those go to the journal.
+- **Expiry** — failed or malformed promotion keeps the digest for retry. Concurrent journal edits also defer expiry.
+- **Concurrent writes** — the Linux `flock` command serializes synchronous Markdown updates. A three-second lock timeout fails the write.
 - **Backups** — one `.history/` copy per chapter per batch of edits.
+
+The credential filters use patterns and may miss secrets or match commit hashes.
+Pi Book also checks embedding inputs and provider prompts. These checks apply
+only to Pi Book. Pi still handles the original chat and session archive.
 
 ## Search and reads
 
@@ -142,6 +150,8 @@ embed at ~25 a second, once.
 |---|---|
 | `/remember <fact>` | the capture model files it; if the call fails it is saved verbatim under `notes › Inbox` |
 | `/memory` | book path, scope, models, recall/journal/archive state, the last captures and errors |
+| `/memory health` | probe the configured embedding service with a fixed test phrase |
+| `/memory inspect` | see sources and estimated size of the latest injected block |
 | `/memory search <query>` | ranked hits with their BM25 and vector ranks |
 | `/memory reindex` | embed everything, drop stale vectors, rewrite `INDEX.md` |
 | `/memory tidy` | per chapter, propose merges of duplicates and removal of stale notes (updates and deletes only) |
@@ -195,7 +205,7 @@ defaults:
 "memory": {
   "llm":     { "mode": "pi" },
   "embed":   { "url": "http://127.0.0.1:8090/v1", "model": "embeddinggemma" },
-  "recall":  { "enabled": true, "budgetTokens": 400, "maxChars": 2800, "minCos": 0.3 },
+  "recall":  { "enabled": true, "budgetTokens": 600, "maxChars": 4800, "minCos": 0.3 },
   "capture": "auto",
   "journal": { "enabled": true, "ttlDays": 30, "recall": 2, "maxBullets": 8 }
 }
@@ -228,9 +238,11 @@ expiry, tool or commands. Use it for benchmarks and scripted `pi -p` runs, so
 their prompts get no recall and their transcripts stay out of the book:
 `PI_BOOK=off pi -p "…"`.
 
-Capture sends conversation text to the configured model. On OpenCode Go keep
-personal data off "Contributor" models — their prompts train the vendor's
-models.
+Capture sends conversation text to the configured model. Captures containing
+recognized credential-shaped text stop before the embedding or capture-model
+call. This is a heuristic boundary, not a complete secret detector. The session
+file remains local. On OpenCode Go keep personal data off "Contributor" models —
+their prompts train the vendor's models.
 
 ## CLI
 

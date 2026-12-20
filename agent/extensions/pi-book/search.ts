@@ -12,6 +12,7 @@
  * embedding model, so editing one bullet re-embeds one chunk, and the cache can
  * be deleted at any time.
  */
+import { looksSecret } from "./privacy.ts";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -208,9 +209,11 @@ export class Embedder {
 
 	/** `onBatch` sees each batch as it arrives, so an interrupted run keeps what it finished. */
 	async embed(texts: string[], kind: "query" | "doc", signal?: AbortSignal, onBatch?: (start: number, vecs: number[][]) => void): Promise<number[][]> {
+		if (texts.some(looksSecret)) throw new Error("embedding blocked: credential-shaped text");
 		const prefix = this.prefixes()[kind];
 		const out: number[][] = [];
 		for (let i = 0; i < texts.length; i += 16) {
+			signal?.throwIfAborted();
 			const batch = texts.slice(i, i + 16).map((t) => prefix + t);
 			const ctrl = new AbortController();
 			// A query waits at most 3 s — past that, keyword search answers instead of the user
@@ -272,8 +275,8 @@ export class SearchIndex {
 		// Drop vectors for chunks that no longer exist.
 		for (const h of Object.keys(cache.vectors)) if (!live.has(h)) delete cache.vectors[h];
 		fs.mkdirSync(path.dirname(this.file), { recursive: true });
-		const tmp = `${this.file}.tmp`;
-		fs.writeFileSync(tmp, JSON.stringify(cache));
+		const tmp = `${this.file}.${process.pid}.tmp`;
+		fs.writeFileSync(tmp, JSON.stringify(cache), { mode: 0o600 });
 		fs.renameSync(tmp, this.file);
 	}
 
@@ -282,7 +285,7 @@ export class SearchIndex {
 		if (!this.embedder.enabled) return 0;
 		const cache = this.load();
 		const hashes = chunks.map((c) => hash(c.text));
-		const missing = chunks.filter((_, i) => !cache.vectors[hashes[i]]);
+		const missing = chunks.filter((_, i) => !cache.vectors[hashes[i]] && !looksSecret(chunks[i].text));
 		let done = 0;
 		try {
 			if (missing.length) {
@@ -344,6 +347,8 @@ export class SearchIndex {
 		k: number,
 		signal?: AbortSignal,
 	): Promise<{ hits: Hit[]; mode: "hybrid" | "keyword" | "vector"; error?: string }> {
+		if (looksSecret(query)) return { hits: [], mode: "keyword", error: "sensitive query skipped" };
+		chunks = chunks.filter(c => !looksSecret(c.text));
 		const lexical = bm25Rank(chunks, query);
 		let vector: Array<{ i: number; score: number }> = [];
 		let error: string | undefined;

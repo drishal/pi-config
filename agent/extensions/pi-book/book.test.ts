@@ -67,3 +67,18 @@ test("apply refuses a delete that fits several notes and names them", (t) => {
 	);
 });
 
+
+test("concurrent processes preserve independent additions to one chapter", async t => {
+	const { dir, book } = tempBook(t);
+	const { execFile } = await import("node:child_process");
+	const { promisify } = await import("node:util");
+	const url = new URL("./book.ts", import.meta.url).href;
+	await Promise.all(Array.from({ length: 4 }, (_, worker) =>
+		promisify(execFile)(process.execPath, ["--input-type=module", "-e", `
+			import { Book } from ${JSON.stringify(url)};
+			const book = new Book(${JSON.stringify(dir)});
+			for (let i = 0; i < 8; i++) book.add("user", "parallel", "Tasks", "worker ${worker} item " + i);
+		`])
+	));
+	assert.equal(book.bullets([]).length, 32);
+});

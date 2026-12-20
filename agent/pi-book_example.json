@@ -4,8 +4,8 @@
   "embedding": "<provider>/<embedding-model>",
   "recall": {
     "enabled": true,
-    "budgetTokens": 400,
-    "maxChars": 2800,
+    "budgetTokens": 600,
+    "maxChars": 4800,
     "minCos": 0.3
   },
   "capture": "auto",
