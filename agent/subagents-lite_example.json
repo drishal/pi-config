@@ -1,0 +1,17 @@
+{
+  "agent": {
+    "default": null,
+    "loadExtensionsImplicitly": false,
+    "loadSkillsImplicitly": false,
+    "defaultMaxTurns": 25,
+    "systemPromptMode": "replace",
+    "includeContextFiles": true
+  },
+  "concurrency": {
+    "default": 2,
+    "models": {
+      "<provider>/<recon-model>": 2,
+      "<provider>/<review-model>": 1
+    }
+  }
+}
