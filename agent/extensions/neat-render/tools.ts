@@ -288,7 +288,7 @@ function codemodeOutput(c: Ctx): string {
 
 /** One inner call, summarized by the same registry as a top-level row. Pi 1.10
  *  records its args as a JSON string; a stored result may carry `arguments`. */
-type InnerCall = { summary: Summary; failed: boolean };
+type InnerCall = { summary: Summary; failed: boolean; status: string; detail: string };
 function innerCalls(c: Ctx): InnerCall[] {
 	return codemodeCalls(c).flatMap((raw) => {
 		if (!raw || typeof raw !== "object") return [];
@@ -302,15 +302,26 @@ function innerCalls(c: Ctx): InnerCall[] {
 				if (parsed && typeof parsed === "object") args = parsed as Record<string, unknown>;
 			} catch {}
 		}
-		const failed = call.status === "error" || call.status === "failed";
-		return [{ summary: summarizeUncached({ toolName: str(call.name) ?? "tool", args }), failed }];
+		const status = str(call.status) ?? "unknown";
+		const failed = ["error", "failed", "cancelled"].includes(status);
+		const name = str(call.name) ?? "tool";
+		const summary = summarizeUncached({ toolName: name, args });
+		// Pi truncates long argument previews, sometimes inside a JSON string.
+		if (!Object.keys(args).length && typeof given === "string") {
+			const match = /"(?:command|path|pattern|query|description)"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(given);
+			if (match?.[1]) summary.subject = match[1];
+		}
+		if (name === "Agent") summary.subject = [args.agent, args.description].filter(Boolean).join(" · ");
+		const ms = num(call.durationMs);
+		const detail = [failed && str(call.error)?.split("\n")[0], ms !== undefined && ms >= 1000 && (ms / 1000).toFixed(1) + "s"].filter(Boolean).join(" · ");
+		return [{ summary, failed, status, detail }];
 	});
 }
 
 /** One inner call as a row's words: its verb and the first line of its subject. */
 function callText(s: Summary): string {
 	const subject = s.subject?.split("\n").find((l) => l.trim())?.trim();
-	return subject && subject !== "$" ? `${s.verb} ${subject}` : s.verb;
+	return plainText(subject && subject !== "$" ? `${s.verb} ${subject}` : s.verb).replace(/\s+/g, " ");
 }
 
 /** Each family's past-tense verb and noun, as the awui web UI counts a script's calls. */
@@ -325,7 +336,9 @@ const CALL_WORDS: Record<Category, [string, string]> = {
 
 /** "Read setup.sh" for one call; "Read 1 file, searched for 1 pattern, ran 1 command" for several. */
 function callsSentence(calls: InnerCall[]): string {
-	if (calls.length === 1) return callText((calls[0] as InnerCall).summary);
+	const active = calls.filter(k => k.status === "running");
+	if (active.length) return callText(active[0]!.summary) + (active.length > 1 ? ` +${active.length - 1} active` : "");
+	if (calls.length === 1) return callText(calls[0]!.summary);
 	const counts = new Map<Category, number>();
 	for (const k of calls) counts.set(k.summary.category, (counts.get(k.summary.category) ?? 0) + 1);
 	const text = [...counts].map(([cat, n]) => `${CALL_WORDS[cat][0]} ${plural(n, CALL_WORDS[cat][1])}`).join(", ");
@@ -478,7 +491,7 @@ codemode: {
 	// The model writes JavaScript that calls other tools. Once the script has
 	// reported its calls, the row says what it ran, like a command row; until
 	// then it shows the script's purpose or first real line as code.
-	verb: "Codemode",
+	verb: "Code Mode",
 	lang: (c) => (innerCalls(c).length > 0 || scriptPurpose(str(c.args.code) ?? "")?.code === false ? undefined : "javascript"),
 	subject: (c) => {
 		const calls = innerCalls(c);
@@ -498,8 +511,13 @@ codemode: {
 	// The header only counts, so each inner call gets its own line under it.
 	body: (c) => {
 		const calls = innerCalls(c);
-		if (calls.length < 2) return undefined;
-		const rows = calls.slice(0, SCRIPT_CALL_ROWS).map((k) => `${k.failed ? "✗" : "·"} ${callText(k.summary)}`);
+		if (!calls.length || (calls.length === 1 && !calls[0]?.failed)) return undefined;
+		const priority = (k: InnerCall) => k.failed ? 0 : k.status === "running" ? 1 : 2;
+		const rows = calls.sort((a,b) => priority(a) - priority(b)).slice(0, SCRIPT_CALL_ROWS).map(k => {
+			const mark = k.failed ? "✗" : k.status === "running" ? "◐" : k.status === "ok" ? "✓" : "·";
+			const label = k.status === "cancelled" ? "cancelled · " : "";
+			return plainText(`${mark} ${label}${callText(k.summary)}${k.detail ? " · " + k.detail : ""}`).replace(/\s+/g, " ");
+		});
 		if (calls.length > SCRIPT_CALL_ROWS) rows.push(`… ${calls.length - SCRIPT_CALL_ROWS} more`);
 		return rows;
 	},

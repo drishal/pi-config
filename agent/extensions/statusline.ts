@@ -195,9 +195,9 @@ export default function (pi: ExtensionAPI) {
 		const dot = theme.fg(role.fact, config.separator);
 		const parts: string[] = [];
 		if (model) {
-			parts.push(theme.fg(role.verb, model.id));
+			parts.push(theme.fg(role.verb, (width >= 60 ? "◈ " : "") + model.id));
 			const name = ctx?.modelRegistry.getProviderDisplayName(model.provider) ?? model.provider;
-			parts.push(theme.fg(role.meta, name));
+			if (width >= 90) parts.push(theme.fg(role.meta, name));
 		} else {
 			parts.push(theme.fg(role.meta, "no model"));
 		}
@@ -211,7 +211,13 @@ export default function (pi: ExtensionAPI) {
 			.map(([key, text]) => compactStatus(key, text).replace(/\s*\r?\n\s*/g, " ").trim())
 			.filter(Boolean);
 		const right = shown.length ? theme.fg(role.meta, shown.join(config.separator)) : "";
-		const left = parts.join(dot);
+		let left = parts.join(dot);
+		if (ctx?.ui.getEditorComponent() && process.env.PI_STUDIO !== "0" && process.env.NEAT_RENDER !== "0") {
+			const space = width - visibleWidth(left) - (right ? visibleWidth(right) + 2 : 0) - 4;
+			const hints = ["/ commands   @ files   Alt+P palette   Alt+W workspace", "Alt+P palette   Alt+W workspace", "Alt+P palette"];
+			const hint = hints.find(text => visibleWidth(text) <= space);
+			if (hint) left += "    " + theme.fg(role.fact, hint);
+		}
 		// The model line wins: statuses shrink first, and go if nothing useful fits.
 		const room = width - visibleWidth(left) - 2;
 		return row(left, room >= 12 ? truncateToWidth(right, room) : "", width);
@@ -232,6 +238,10 @@ export default function (pi: ExtensionAPI) {
 			const tok = cu.tokens ?? 0;
 			const color = reached(tok, pct, config.error) ? role.fail : reached(tok, pct, config.warning) ? role.live : role.meta;
 			segs.push({ p: 0, text: theme.fg(color, `${cu.tokens == null ? "?" : fmt(cu.tokens)}/${fmt(cu.contextWindow)}`) });
+		}
+		if (width >= 70 && width < 150 && cu?.percent != null) {
+			const filled = Math.min(8, Math.max(0, Math.round(cu.percent * 0.08)));
+			segs.push({ p: 1, text: theme.fg(role.verb, "━".repeat(filled)) + theme.fg(role.fact, "─".repeat(8 - filled)) });
 		}
 		const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
 		if (prompt || usage.output) segs.push({ p: 1, text: theme.fg(role.fact, `↑${fmt(prompt)} ↓${fmt(usage.output)}`) });

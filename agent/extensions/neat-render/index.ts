@@ -59,6 +59,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { installRows, uninstallRows } from "./row.ts";
 import { CARD_PATCH, GROUP_PATCH, installCard, installTurns } from "./turn.ts";
 import { foldThinkingFences, installThinking, uninstallThinking } from "./thinking.ts";
+import { studio } from "./studio.ts";
 import { clearClock } from "./clock.ts";
 import { installBackgroundMessages } from "./background.ts";
 import { BORDER_PATCH, installBorder, installSummaries, uninstallSummaries } from "./chrome.ts";
@@ -75,6 +76,7 @@ export function uninstall(proto: Patchable | undefined, key: symbol): void {
 
 export default function (pi: ExtensionAPI) {
 	if (off("NEAT_RENDER")) return;
+	if (!off("PI_STUDIO")) studio(pi);
 
 	pi.registerMarkdownTransformer((markdown, context) =>
 		context.messageType === "assistant-thinking" ? foldThinkingFences(markdown) : markdown,

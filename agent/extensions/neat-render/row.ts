@@ -184,7 +184,7 @@ function rowLinesUncached(row: ToolRow, theme: ThemeLike, width: number, opts: R
 	// Running: the command moves to its own wrapped `└ $` block, so the
 	// header carries only the verb and the status. Inside a tree the row is
 	// already hanging off a connector, so the command stays on the call line.
-	if (running && subject && !tree) {
+	if (running && subject && !tree && !extra?.length) {
 		const status = live("running…") + (timerText ? `${sep}${factText(theme, timerText)}` : "");
 		const header = fit(`${verb}${sep}${status}`, width);
 		const lead = factText(theme, "└ ");
@@ -214,11 +214,6 @@ function rowLinesUncached(row: ToolRow, theme: ThemeLike, width: number, opts: R
 		head += `${join}${codeSubject(row, budgeted, theme, lang)}`;
 	}
 
-	if (running) {
-		let line = `${head}${sep}${live("running…")}`;
-		if (timerText) line += `${sep}${factText(theme, timerText)}`;
-		return [...noteLine, fit(line, width)];
-	}
 
 	// Failures are red and diffstats use their diff colours; a line count stays quiet.
 	const paint = (fact: string) => {
@@ -227,7 +222,11 @@ function rowLinesUncached(row: ToolRow, theme: ThemeLike, width: number, opts: R
 		if (/^-\d+$/.test(fact)) return paintRole(theme, "diffRemoved", fact);
 		return factText(theme, fact);
 	};
-	if (tree) {
+	if (running) {
+		let line = `${head}${sep}${live("running…")}`;
+		if (timerText) line += `${sep}${factText(theme, timerText)}`;
+		noteLine.push(fit(line, width));
+	} else if (tree) {
 		// Facts close the call line. Right-align them when the row is wide
 		// enough that the gap reads as a column; otherwise keep them adjacent.
 		const factsText = facts.map(paint).join(sep);
@@ -241,15 +240,18 @@ function rowLinesUncached(row: ToolRow, theme: ThemeLike, width: number, opts: R
 		} else {
 			noteLine.push(fit(`${head}${sep}${factsText}`, width));
 		}
-		return noteLine;
+	} else {
+		noteLine.push(fit(head, width));
+		if (facts.length > 0) noteLine.push(fit(factText(theme, "└ ") + facts.map(paint).join(sep), width));
 	}
-
-	noteLine.push(fit(head, width));
-	if (facts.length > 0) noteLine.push(fit(factText(theme, "└ ") + facts.map(paint).join(sep), width));
 	// Diff rows sit under the stat line, indented past the `└ ` and coloured
 	// by their marker so an edit reads as a diff rather than a paragraph.
 	for (const line of extra ?? []) {
 		// A script's failed inner call (tools.ts codemode) reads as a failure, not a diff line.
+		if (line.startsWith("◐")) {
+			noteLine.push(fit("  " + live(line), width));
+			continue;
+		}
 		if (line.startsWith("✗")) {
 			noteLine.push(fit(`  ${failText(theme, line)}`, width));
 			continue;
