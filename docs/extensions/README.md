@@ -95,6 +95,7 @@ Compact transcript chrome without wrapping any tool: it patches the render
 methods of pi's tool, user-message and batch components, so it works for every
 tool, including those of other extensions.
 
+- startup dashboard with the current folder, Git status and tool and skill counts. Ctrl+O expands the lists. `/appearance zen` hides the dashboard.
 - user messages as a `>` quote over a full-width fill strip (Claude-Code style)
 - tool rows as call + outcome; running commands wrapped as `└ $ …`
 - inline edit diffs; a pulsing bullet while a tool runs

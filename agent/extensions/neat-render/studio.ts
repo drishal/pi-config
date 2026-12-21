@@ -1,8 +1,13 @@
 import { execFile } from "node:child_process";
 import { basename } from "node:path";
-import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, VERSION, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	HStack,
+	backgroundAnsi,
+	foregroundAnsi,
+	isAppleTerminalSession,
+	rgbColor,
+	wrapTextWithAnsi,
 	truncateToWidth,
 	matchesKey,
 	type TUI,
@@ -13,17 +18,6 @@ import { summarize } from "./tools.ts";
 
 const clean = (s: string) => plainText(s).replace(/\s+/g, " ");
 const fit = (s: string, width: number) => truncateToWidth(s, Math.max(1, width), "…");
-
-class Composer extends CustomEditor {
-	protected renderTopBorder(w: number, n: number) {
-		if (w < 12) return super.renderTopBorder(w, n);
-		return this.borderColor("╭") + super.renderTopBorder(w - 2, n) + this.borderColor("╮");
-	}
-	protected renderBottomBorder(w: number, n: number) {
-		if (w < 12 || n) return super.renderBottomBorder(w, n);
-		return this.borderColor("╰" + "─".repeat(w - 2) + "╯");
-	}
-}
 
 export function studio(pi: ExtensionAPI) {
 	let mode = "default";
@@ -127,6 +121,59 @@ export function studio(pi: ExtensionAPI) {
 			if (host.layoutRoot === split) host.setLayoutRoot?.(root);
 		};
 	}
+	function dashboard(ctx: ExtensionContext) {
+		let expanded = false;
+		const skills = pi.getCommands()
+			.filter((c) => c.source === "skill")
+			.map((c) => clean(c.name.replace(/^skill:/, "")));
+		return {
+			invalidate() {},
+			setExpanded(value: boolean) { expanded = value; },
+			render(width: number) {
+				if (mode === "zen" || width < 1) return [];
+				const t = ctx.ui.theme;
+				const accent = (s: string) => t.bold(t.fg("accent", s));
+				const muted = (s: string) => t.fg("muted", s);
+				const gap = muted("  ·  ");
+				const folder = clean(basename(ctx.cwd) || ctx.cwd);
+				const branch = git[0]?.replace(/^## /, "").split("...")[0];
+				const title = accent("Pi") + muted(" v" + VERSION) + gap + t.bold(folder);
+				if (width < 38) return [fit(title, width)];
+				const tools = pi.getActiveTools().map(clean);
+				const changes = git.length > 1 ? t.fg("warning", (git.length - 1) + " changed") : muted("clean");
+				const status = branch
+					? t.fg("success", "⎇ " + branch) + gap + changes
+					: muted(clean(ctx.cwd));
+				// Match Pi's built-in two-line mark using the public TUI color API.
+				const colorMode = t.getColorMode();
+				const coral = foregroundAnsi(rgbColor(228, 138, 122), colorMode);
+				const blue = rgbColor(79, 142, 179);
+				const yellow = foregroundAnsi(rgbColor(234, 182, 93), colorMode);
+				const reset = "\x1b[0m";
+				const logo = isAppleTerminalSession() ? ["", "", ""] : [
+					coral + backgroundAnsi(blue, colorMode) + "▀" + reset + coral + "▀█" + reset + "   ",
+					foregroundAnsi(blue, colorMode) + "█▀" + reset + " " + yellow + "█" + reset + "  ",
+					"      ",
+				];
+				const rows = [
+					title,
+					status,
+					muted(tools.length + " tools") + gap + muted(skills.length + " skills") +
+						(width >= 54 ? gap + accent("Ctrl+O") + muted(expanded ? " less" : " details") : ""),
+				];
+				const lines = rows.map((row, i) => "  " + logo[i] + row);
+				if (expanded) {
+					for (const [label, names] of [["Skills", skills], ["Tools", tools]] as const) {
+						if (!names.length) continue;
+						lines.push("", "  " + accent(label));
+						for (const line of wrapTextWithAnsi(names.join("   "), width - 4))
+							lines.push("  " + muted(line));
+					}
+				}
+				return ["", ...lines.map((line) => fit(line, width)), ""];
+			},
+		};
+	}
 	function apply(ctx: ExtensionContext) {
 		unmount();
 		if (mode === "zen") {
@@ -135,7 +182,7 @@ export function studio(pi: ExtensionAPI) {
 		}
 		ctx.ui.setEditorComponent((ui, theme, keys) => {
 			mount(ui, ctx);
-			return new Composer(ui, theme, keys, { paddingX: 2, embedWorkingStatus: true });
+			return new CustomEditor(ui, theme, keys, { paddingX: 2, embedWorkingStatus: true });
 		});
 	}
 	function toggleSidebar(ctx: ExtensionContext) {
@@ -310,6 +357,8 @@ export function studio(pi: ExtensionAPI) {
 		active.clear();
 		recent.length = 0;
 		tasks = [];
+		ctx.ui.setHeader(() => dashboard(ctx));
+		refresh(ctx);
 		for (const entry of ctx.sessionManager.getBranch()) {
 			if (entry.type === "custom" && entry.customType === "rpiv-todo-state") updateTasks(entry.data);
 			if (
