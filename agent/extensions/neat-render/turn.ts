@@ -43,7 +43,7 @@ import {
 	setHovered,
 	state,
 } from "./style.ts";
-import { summarize } from "./tools.ts";
+import { scriptRows, summarize } from "./tools.ts";
 import { tokenCount } from "./thinking.ts";
 import {
 	DURATION_AFTER_MS,
@@ -51,7 +51,7 @@ import {
 	RUN_STARTS,
 	durationLabel,
 } from "./clock.ts";
-import { GROUPED, LEAD_LINES, bullet, isBlank, rowImages, trimBlank } from "./row.ts";
+import { GROUPED, LEAD_LINES, bullet, isBlank, rowImages, rowLines, trackRow, trimBlank } from "./row.ts";
 
 /* ── the prompt: a `❯` quote over a full-width fill strip ──────────────── */
 
@@ -540,8 +540,9 @@ function sigmaFooter(
 	for (const block of blocks) {
 		if (block.kind === "activity") {
 			for (const row of block.rows) {
-				calls++;
-				if (row.result?.isError) failures++;
+				const children = scriptRows(row);
+				calls += children.length || 1;
+				failures += children.filter((call) => call.failed).length || Number(!!row.result?.isError);
 				if (row.expanded) expanded = true;
 				const s = RUN_STARTS.get(row as unknown as object);
 				const e = RUN_ENDS.get(row as unknown as object);
@@ -629,13 +630,35 @@ function clickTarget(row: ToolRow): unknown {
 }
 
 export function renderRun(run: ToolRow[], theme: ThemeLike, width: number): Fragment[] {
-	const render = (r: ToolRow, w: number) => (r as unknown as { render(x: number): string[] }).render(w);
+	// Pi owns one result, image list and expansion target for the whole script.
+	const owners = new Map<ToolRow, { parent: ToolRow; last: boolean; took?: number }>();
+	const owner = (row: ToolRow) => owners.get(row)?.parent ?? row;
+	const rows = run.flatMap((parent): ToolRow[] => {
+		if (parent.expanded) return [parent];
+		const children = scriptRows(parent);
+		// Preserve script-level errors even when all inner tools succeeded.
+		if (!children.length || (parent.result?.isError && !children.some((c) => c.failed))) return [parent];
+		trackRow(parent);
+		for (const child of children) {
+			owners.set(child, { parent, last: child === children.at(-1), took: child.durationMs });
+		}
+		return children;
+	});
+	const render = (r: ToolRow, w: number) => {
+		const child = owners.get(r);
+		if (child) return rowLines(r, theme, w, { tree: GROUPED.has(r), align: w, took: child.took });
+		return (r as unknown as { render(x: number): string[] }).render(w);
+	};
+	const imagesFor = (r: ToolRow, w: number) => {
+		const child = owners.get(r);
+		return child && !child.last ? [] : rowImages(owner(r), w);
+	};
 
 	const pad = inset();
 
 	/** The row's inset, with the hover marker in its first column. */
 	const leadPad = (r: ToolRow): string =>
-		isHovered(r as object) && !r.expanded && pad.length > 0
+		isHovered(owner(r)) && !r.expanded && pad.length > 0
 			? `${paint(theme, "verb", glyph.shut)}${pad.slice(1)}`
 			: pad;
 
@@ -652,7 +675,7 @@ export function renderRun(run: ToolRow[], theme: ThemeLike, width: number): Frag
 		// Images hang under the call, one indent past the bullet column. Their
 		// blank rows stay empty: pi's scroll crop finds an image by scanning
 		// upward to the escape line and stops at the first non-empty row.
-		const images = rowImages(r, inner);
+		const images = imagesFor(r, inner);
 		const out = lines.map((l, idx) =>
 			idx === lead ? `${callPad}${bullet(r, theme)} ${l}` : `${pad}${idx < lead ? "" : "  "}${l}`,
 		);
@@ -662,7 +685,7 @@ export function renderRun(run: ToolRow[], theme: ThemeLike, width: number): Frag
 
 	// Batch members that render nothing (a commit's siblings) neither count
 	// nor take a tree slot.
-	const shown = run.filter((r) => {
+	const shown = rows.filter((r) => {
 		try {
 			return !summarize(r).hidden;
 		} catch {
@@ -670,7 +693,7 @@ export function renderRun(run: ToolRow[], theme: ThemeLike, width: number): Frag
 		}
 	});
 	if (shown.length < 2) {
-		return run.map((row) => ({ lines: bulleted(row), source: clickTarget(row) }));
+		return rows.map((row) => ({ lines: bulleted(row), source: clickTarget(owner(row)) }));
 	}
 
 	// Rows first: drawing a row is what stamps its end time, which the
@@ -694,13 +717,13 @@ export function renderRun(run: ToolRow[], theme: ThemeLike, width: number): Frag
 			const framed = render(child, Math.max(8, width - pad.length - 3)).map(
 				(line, li) => pad + (li === 0 ? firstFork : trunk) + line,
 			);
-			if (framed.length > 0) body.push({ lines: framed, source: clickTarget(child) });
+			if (framed.length > 0) body.push({ lines: framed, source: clickTarget(owner(child)) });
 			return;
 		}
 		const inner = Math.max(8, width - pad.length - 5);
 		const lines = render(child, inner);
 		// Images hang under the row, on the branch's continuation column.
-		const images = rowImages(child, inner);
+		const images = imagesFor(child, inner);
 		const callLine = LEAD_LINES.get(child) ?? 0;
 		// A remark above the call takes the corner, so the call below it joins
 		// the vertical with a tee instead of drawing a second corner.
@@ -717,7 +740,7 @@ export function renderRun(run: ToolRow[], theme: ThemeLike, width: number): Frag
 			return prefix + lead + line;
 		});
 		for (const l of images) drawn.push(l === "" ? "" : `${pad}${trunk}  ${l}`);
-		if (drawn.length > 0) body.push({ lines: drawn, source: clickTarget(child) });
+		if (drawn.length > 0) body.push({ lines: drawn, source: clickTarget(owner(child)) });
 	});
 
 	// No header: the tree is the summary. The turn footer (Σ) carries what the

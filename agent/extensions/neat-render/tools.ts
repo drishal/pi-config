@@ -276,11 +276,6 @@ const BG_TASK_SPEC: Spec = {
  */
 const SCRIPT_REPORT = /^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n/;
 
-function codemodeCalls(c: Ctx): unknown[] {
-	const calls = c.details.calls;
-	return Array.isArray(calls) ? calls : [];
-}
-
 /** The script's own output, with the report above it removed. */
 function codemodeOutput(c: Ctx): string {
 	return c.text.replace(SCRIPT_REPORT, "").replace(/\n+$/, "");
@@ -288,9 +283,15 @@ function codemodeOutput(c: Ctx): string {
 
 /** One inner call, summarized by the same registry as a top-level row. Pi 1.10
  *  records its args as a JSON string; a stored result may carry `arguments`. */
-type InnerCall = { summary: Summary; failed: boolean; status: string; detail: string };
-function innerCalls(c: Ctx): InnerCall[] {
-	return codemodeCalls(c).flatMap((raw) => {
+type InnerCall = ToolRow & { durationMs?: number; summary: Summary; failed: boolean; status: string; detail: string };
+const SCRIPT_ROWS = new WeakMap<object, InnerCall[]>();
+export function scriptRows(parent: ToolRow): InnerCall[] {
+	if (parent.toolName !== "codemode") return [];
+	const calls = parent.result?.details?.calls;
+	if (!Array.isArray(calls)) return [];
+	const cached = SCRIPT_ROWS.get(calls);
+	if (cached && !parent.isPartial) return cached;
+	const rows = calls.flatMap((raw) => {
 		if (!raw || typeof raw !== "object") return [];
 		const call = raw as Record<string, unknown>;
 		let args: Record<string, unknown> = {};
@@ -305,7 +306,8 @@ function innerCalls(c: Ctx): InnerCall[] {
 		const status = str(call.status) ?? "unknown";
 		const failed = ["error", "failed", "cancelled"].includes(status);
 		const name = str(call.name) ?? "tool";
-		const summary = summarizeUncached({ toolName: name, args });
+		const row = { toolName: name, args, isPartial: status === "running", result: { isError: failed } };
+		const summary = summarize(row);
 		// Pi truncates long argument previews, sometimes inside a JSON string.
 		if (!Object.keys(args).length && typeof given === "string") {
 			const match = /"(?:command|path|pattern|query|description)"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(given);
@@ -314,8 +316,15 @@ function innerCalls(c: Ctx): InnerCall[] {
 		if (name === "Agent") summary.subject = [args.agent, args.description].filter(Boolean).join(" · ");
 		const ms = num(call.durationMs);
 		const detail = [failed && str(call.error)?.split("\n")[0], ms !== undefined && ms >= 1000 && (ms / 1000).toFixed(1) + "s"].filter(Boolean).join(" · ");
-		return [{ summary, failed, status, detail }];
+		if (failed) {
+			summary.facts = [status === "cancelled" ? "cancelled" : "failed"];
+			const reason = str(call.error)?.split("\n")[0];
+			if (reason) summary.body = ["✗ " + plainText(reason)];
+		}
+		return [Object.assign(row, { summary, failed, status, detail, durationMs: ms })];
 	});
+	if (!parent.isPartial) SCRIPT_ROWS.set(calls, rows);
+	return rows;
 }
 
 /** One inner call as a row's words: its verb and the first line of its subject. */
@@ -435,6 +444,13 @@ const REGISTRY: Record<string, Spec> = {
 
 	...SEARCH,
 
+	memory: {
+		category: "other",
+		verb: "Memory",
+		subject: (c) => [str(c.args.action), str(c.args.query) ?? c.path ?? str(c.args.chapter)].filter(Boolean).join(" "),
+		facts: lineFacts,
+	},
+
 	web_search: {
 		category: "search",
 		verb: "Search",
@@ -492,15 +508,15 @@ codemode: {
 	// reported its calls, the row says what it ran, like a command row; until
 	// then it shows the script's purpose or first real line as code.
 	verb: "Code Mode",
-	lang: (c) => (innerCalls(c).length > 0 || scriptPurpose(str(c.args.code) ?? "")?.code === false ? undefined : "javascript"),
+	lang: (c) => (scriptRows(c.row).length > 0 || scriptPurpose(str(c.args.code) ?? "")?.code === false ? undefined : "javascript"),
 	subject: (c) => {
-		const calls = innerCalls(c);
+		const calls = scriptRows(c.row);
 		if (calls.length > 0) return callsSentence(calls);
 		return scriptPurpose(str(c.args.code) ?? "")?.text;
 	},
 	facts: (c) => {
 		const facts = failedFact(c);
-		const calls = innerCalls(c);
+		const calls = scriptRows(c.row);
 		if (calls.length > 0) facts.push(plural(calls.length, "call"));
 		const failed = calls.filter((k) => k.failed).length;
 		if (failed > 0 && facts[0] !== "failed") facts.push(`${failed} failed`);
@@ -510,10 +526,10 @@ codemode: {
 	},
 	// The header only counts, so each inner call gets its own line under it.
 	body: (c) => {
-		const calls = innerCalls(c);
+		const calls = scriptRows(c.row);
 		if (!calls.length || (calls.length === 1 && !calls[0]?.failed)) return undefined;
 		const priority = (k: InnerCall) => k.failed ? 0 : k.status === "running" ? 1 : 2;
-		const rows = calls.sort((a,b) => priority(a) - priority(b)).slice(0, SCRIPT_CALL_ROWS).map(k => {
+		const rows = calls.slice().sort((a,b) => priority(a) - priority(b)).slice(0, SCRIPT_CALL_ROWS).map(k => {
 			const mark = k.failed ? "✗" : k.status === "running" ? "◐" : k.status === "ok" ? "✓" : "·";
 			const label = k.status === "cancelled" ? "cancelled · " : "";
 			return plainText(`${mark} ${label}${callText(k.summary)}${k.detail ? " · " + k.detail : ""}`).replace(/\s+/g, " ");

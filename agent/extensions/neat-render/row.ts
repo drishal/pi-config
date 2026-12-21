@@ -519,6 +519,21 @@ export const ROW_PATCH = Symbol.for("dr.pi.neatRender.row.v1");
 /** The invalidate wrapper, which clears the memo when pi repaints from scratch. */
 export const ROW_INVALIDATE_PATCH = Symbol.for("dr.pi.neatRender.row.invalidate.v1");
 
+export function trackRow(row: ToolRow) {
+	// Stamp the call while it is in flight; the clock keeps it repainting.
+	let start: number | undefined;
+	if (row.isPartial) {
+		start = RUN_STARTS.get(row) ?? Date.now();
+		RUN_STARTS.set(row, start);
+		// Keep the row repainting while it runs; the clock drops it once it stops.
+		watch(row as object);
+	} else if (RUN_STARTS.has(row) && !RUN_ENDS.has(row)) {
+		// First finished render of a call we saw running: its end time.
+		RUN_ENDS.set(row, Date.now());
+	}
+	return start;
+}
+
 export function installRows(): Patchable | undefined {
 	const proto = ToolExecutionComponent?.prototype as unknown as Patchable | undefined;
 	if (!proto || typeof proto.render !== "function" || proto[ROW_PATCH]) return undefined;
@@ -542,17 +557,7 @@ export function installRows(): Patchable | undefined {
 			}
 			return original.call(this, width);
 		}
-		// Stamp the call while it is in flight; the clock keeps it repainting.
-		let start: number | undefined;
-		if (row.isPartial) {
-			start = RUN_STARTS.get(this as object) ?? Date.now();
-			RUN_STARTS.set(this as object, start);
-			// Keep the row repainting while it runs; the clock drops it once it stops.
-			watch(this as object);
-		} else if (RUN_STARTS.has(this as object) && !RUN_ENDS.has(this as object)) {
-			// First finished render of a call we saw running: its end time.
-			RUN_ENDS.set(this as object, Date.now());
-		}
+		const start = trackRow(row);
 		try {
 			return rowLines(row, theme, width, {
 				start,
